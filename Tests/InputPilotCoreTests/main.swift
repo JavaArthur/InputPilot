@@ -1,6 +1,14 @@
 import Foundation
 
 var failures = 0
+private struct MissingValue: Error {
+    let file: StaticString
+    let line: UInt
+}
+func require<T>(_ value: T?, file: StaticString = #file, line: UInt = #line) throws -> T {
+    guard let value else { throw MissingValue(file: file, line: line) }
+    return value
+}
 func expect(_ expression: @autoclosure () -> Bool, file: StaticString = #file, line: UInt = #line) {
     if !expression() { failures += 1; print("FAIL \(file):\(line)") }
 }
@@ -22,12 +30,19 @@ let suite = RulesTests()
 let checks: [(String, () throws -> Void)] = [
     ("fixed-rule-precedence", suite.testFixedRuleWinsOverRememberedAndDefault),
     ("remember-and-default", suite.testRememberAndDefaultPolicies),
+    ("automatic-rules", suite.testAutomaticRulesFollowUnconfiguredPreference),
+    ("remove-rule", suite.testRemoveRuleClearsOnlyItsMemory),
+    ("forget-memory", suite.testForgetKeepsExplicitAndAutomaticRules),
+    ("missing-source", suite.testMissingRememberedSourceUsesDefaultUntilAvailable),
     ("rapid-activation", suite.testRapidActivationCancelsOldRequest),
     ("programmatic-memory-isolation", suite.testProgrammaticChangeCannotBecomeMemory),
     ("pause-invalidation", suite.testPauseAndOwnWindowInvalidateWork),
     ("bounded-retry", suite.testRetryBudgetIsBoundedAndIndependentPerActivation),
-    ("already-selected", suite.testNoUnnecessarySwitchWhenAlreadySelected),
+    ("same-target-verification", suite.testSameTargetStillNeedsVerificationOnActivation),
+    ("keep-current", suite.testKeepCurrentStillAllowsLearningAfterActivation),
     ("persistence-corruption", suite.testConfigurationRoundTripAndCorruptionPreserved),
+    ("legacy-schema", suite.testLegacyRememberEntriesRemainExplicit),
+    ("invalid-rules", suite.testInvalidRulesAreNotSilentlyOverwritten),
     ("future-schema", suite.testFutureSchemaIsNotSilentlyOverwritten)
 ]
 for (name, check) in checks {

@@ -1,5 +1,5 @@
-import AppKit
 import Carbon
+import Foundation
 
 struct InputSource: Identifiable, Equatable {
     let id: String
@@ -10,31 +10,42 @@ struct InputSource: Identifiable, Equatable {
         if language.hasPrefix("zh") { return "中" }
         if language.hasPrefix("ja") { return "日" }
         if language.hasPrefix("ko") { return "韩" }
-        if language.hasPrefix("en") || id.contains("ABC") || id.contains("US") { return "EN" }
+        if language.hasPrefix("en") || id.hasSuffix(".ABC") || id.hasSuffix(".US") { return "EN" }
         return String(name.prefix(2))
     }
 }
 
-enum InputSources {
-    static func string(_ source: TISInputSource, _ key: CFString) -> String? {
-        guard let pointer = TISGetInputSourceProperty(source, key) else { return nil }
-        return Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue() as String
-    }
+// Replace the entire snapshot when the system's enabled inputs change.
+struct InputSources {
+    let available: [InputSource]
+    let ids: Set<String>
+    private let handles: [String: TISInputSource]
 
-    static func available() -> [InputSource] {
+    init() {
         let filter = [kTISPropertyInputSourceCategory!: kTISCategoryKeyboardInputSource!,
                       kTISPropertyInputSourceIsSelectCapable!: kCFBooleanTrue!,
                       kTISPropertyInputSourceIsEnabled!: kCFBooleanTrue!] as CFDictionary
-        guard let list = TISCreateInputSourceList(filter, false)?.takeRetainedValue() as? [TISInputSource] else { return [] }
-        var seen = Set<String>()
-        return list.compactMap { source in
-            guard let id = string(source, kTISPropertyInputSourceID), seen.insert(id).inserted else { return nil }
+        let list = TISCreateInputSourceList(filter, false)?.takeRetainedValue() as? [TISInputSource] ?? []
+        var byID: [String: TISInputSource] = [:]
+        var sources: [InputSource] = []
+        for source in list {
+            guard let id = Self.string(source, kTISPropertyInputSourceID), byID[id] == nil else { continue }
+            byID[id] = source
             var language = ""
             if let pointer = TISGetInputSourceProperty(source, kTISPropertyInputSourceLanguages) {
                 language = (Unmanaged<CFArray>.fromOpaque(pointer).takeUnretainedValue() as? [String])?.first ?? ""
             }
-            return InputSource(id: id, name: string(source, kTISPropertyLocalizedName) ?? id, language: language)
-        }.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+            let name = Self.string(source, kTISPropertyLocalizedName) ?? id
+            sources.append(InputSource(id: id, name: name, language: language))
+        }
+        handles = byID
+        ids = Set(byID.keys)
+        available = sources.sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    }
+
+    private static func string(_ source: TISInputSource, _ key: CFString) -> String? {
+        guard let pointer = TISGetInputSourceProperty(source, key) else { return nil }
+        return Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue() as String
     }
 
     static func currentID() -> String? {
@@ -42,10 +53,8 @@ enum InputSources {
         return string(source, kTISPropertyInputSourceID)
     }
 
-    static func select(_ id: String) -> OSStatus {
-        let filter = [kTISPropertyInputSourceID!: id] as CFDictionary
-        guard let list = TISCreateInputSourceList(filter, false)?.takeRetainedValue() as? [TISInputSource],
-              let source = list.first else { return OSStatus(-50) }
+    func select(_ id: String) -> OSStatus {
+        guard let source = handles[id] else { return OSStatus(paramErr) }
         return TISSelectInputSource(source)
     }
 }

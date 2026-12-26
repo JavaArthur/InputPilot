@@ -1,11 +1,11 @@
 import Foundation
 
-public enum AppPolicy: String, Codable, CaseIterable {
-    case fixed, remember, globalDefault
+public enum AppPolicy: String, Codable {
+    case automatic, fixed, remember, globalDefault
 }
 
 public struct AppRule: Codable, Equatable, Identifiable {
-    public var id: String
+    public let id: String
     public var name: String
     public var path: String?
     public var policy: AppPolicy
@@ -22,7 +22,8 @@ public struct AppRule: Codable, Equatable, Identifiable {
 }
 
 public struct Configuration: Codable, Equatable {
-    public var schemaVersion = 1
+    public static let currentVersion = 2
+    public private(set) var schemaVersion = currentVersion
     public var paused = false
     public var rememberUnconfigured = true
     public var defaultSourceID: String?
@@ -30,90 +31,79 @@ public struct Configuration: Codable, Equatable {
     public var remembered: [String: String] = [:]
     public init() {}
 
-    public func target(for bundleID: String) -> String? {
-        if let rule = rules.first(where: { $0.id == bundleID }) {
-            switch rule.policy {
-            case .fixed: return rule.inputSourceID
-            case .remember: return remembered[bundleID] ?? defaultSourceID
-            case .globalDefault: return defaultSourceID
+    public func target(for bundleID: String, available: Set<String>? = nil) -> String? {
+        let rule = rules.first { $0.id == bundleID }
+        if rule?.policy == .fixed { return rule?.inputSourceID }
+        if remembers(rule), let id = remembered[bundleID], available?.contains(id) != false {
+            return id
+        }
+        return defaultSourceID
+    }
+
+    public func remembers(_ rule: AppRule?) -> Bool {
+        switch rule?.policy ?? .automatic {
+        case .remember: return true
+        case .automatic: return rememberUnconfigured
+        case .globalDefault, .fixed: return false
+        }
+    }
+
+    public mutating func remember(_ sourceID: String, for app: AppRule) {
+        let rule = rules.first { $0.id == app.id }
+        guard !paused, remembers(rule), remembered[app.id] != sourceID else { return }
+        remembered[app.id] = sourceID
+        if rule == nil {
+            rules.append(AppRule(id: app.id, name: app.name, path: app.path, policy: .automatic))
+        }
+    }
+
+    public mutating func removeRule(for id: String) {
+        rules.removeAll { $0.id == id }
+        forget(for: id)
+    }
+
+    public mutating func forget(for id: String) {
+        remembered.removeValue(forKey: id)
+    }
+
+    fileprivate mutating func validateAndMigrate() throws {
+        guard (1...Self.currentVersion).contains(schemaVersion) else {
+            throw ConfigurationError.unsupportedVersion(schemaVersion)
+        }
+        var ids = Set<String>()
+        for rule in rules {
+            guard !rule.id.isEmpty, ids.insert(rule.id).inserted,
+                  rule.policy != .fixed || rule.inputSourceID?.isEmpty == false else {
+                throw ConfigurationError.invalidRule(rule.id)
             }
         }
-        return (rememberUnconfigured ? remembered[bundleID] : nil) ?? defaultSourceID
+        // v1 did not distinguish explicit and learned .remember entries. Keep existing choices.
+        schemaVersion = Self.currentVersion
     }
+}
 
-    public func shouldRemember(_ bundleID: String) -> Bool {
-        if let rule = rules.first(where: { $0.id == bundleID }) {
-            return rule.policy == .remember
+public enum ConfigurationError: LocalizedError {
+    case unsupportedVersion(Int)
+    case invalidRule(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .unsupportedVersion(let version): return "不支持配置版本 \(version)。"
+        case .invalidRule(let id): return "应用规则重复或缺少必要字段（\(id)）。"
         }
-        return rememberUnconfigured
     }
 }
-
-public struct SwitchRequest: Equatable {
-    public let generation: Int
-    public let pid: Int32
-    public let bundleID: String
-    public let sourceID: String
-    public var retriesLeft: Int
-}
-
-public struct SwitchState {
-    public private(set) var generation = 0
-    public private(set) var activePID: Int32?
-    public private(set) var activeBundleID: String?
-    public private(set) var pending: SwitchRequest?
-    public private(set) var suppressMemoryUntil: TimeInterval = 0
-    public init() {}
-
-    public mutating func activate(pid: Int32?, bundleID: String?, configuration: Configuration,
-                                  currentID: String?, now: TimeInterval) -> SwitchRequest? {
-        generation += 1
-        activePID = pid
-        activeBundleID = bundleID
-        pending = nil
-        // Notifications arriving during activation can belong to the previous app or the OS.
-        suppressMemoryUntil = now + 0.35
-        guard !configuration.paused, let pid, let bundleID,
-              let target = configuration.target(for: bundleID), target != currentID else { return nil }
-        let request = SwitchRequest(generation: generation, pid: pid, bundleID: bundleID,
-                                    sourceID: target, retriesLeft: 3)
-        pending = request
-        return request
-    }
-
-    public func isCurrent(_ request: SwitchRequest, frontmostPID: Int32?) -> Bool {
-        pending == request && generation == request.generation && frontmostPID == request.pid
-    }
-
-    public mutating func finish(_ request: SwitchRequest, now: TimeInterval) {
-        guard pending == request else { return }
-        pending = nil
-        suppressMemoryUntil = now + 0.25
-    }
-
-    public mutating func retry(_ request: SwitchRequest) -> SwitchRequest? {
-        guard pending == request, request.retriesLeft > 0 else { return nil }
-        var next = request
-        next.retriesLeft -= 1
-        pending = next
-        return next
-    }
-
-    public func canRemember(bundleID: String, frontmostPID: Int32?, now: TimeInterval,
-                            configuration: Configuration) -> Bool {
-        !configuration.paused && pending == nil && now >= suppressMemoryUntil
-            && bundleID == activeBundleID && frontmostPID == activePID
-            && configuration.shouldRemember(bundleID)
-    }
-}
-
-public enum ConfigurationError: Error { case unsupportedVersion(Int) }
 
 public enum ConfigurationFile {
     public static func load(_ url: URL) throws -> Configuration {
-        guard FileManager.default.fileExists(atPath: url.path) else { return Configuration() }
-        let config = try JSONDecoder().decode(Configuration.self, from: Data(contentsOf: url))
-        guard config.schemaVersion == 1 else { throw ConfigurationError.unsupportedVersion(config.schemaVersion) }
+        let data: Data
+        do {
+            data = try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile {
+            return Configuration()
+        }
+        var config = try JSONDecoder().decode(Configuration.self, from: data)
+        try config.validateAndMigrate()
         return config
     }
 
