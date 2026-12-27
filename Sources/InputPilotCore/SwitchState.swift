@@ -4,6 +4,7 @@ public struct SwitchRequest: Equatable {
     fileprivate let generation: Int
     fileprivate let pid: Int32
     public let sourceID: String
+    public let verifyAt: TimeInterval
     public fileprivate(set) var retriesLeft: Int
 }
 
@@ -21,11 +22,13 @@ public struct SwitchState {
         activePID = pid
         activeBundleID = bundleID
         pending = nil
-        // macOS can restore a document's input source shortly after the app comes forward.
         suppressMemoryUntil = now + 0.35
         guard !configuration.paused, let pid, let bundleID,
               let target = configuration.target(for: bundleID, available: available) else { return nil }
-        let request = SwitchRequest(generation: generation, pid: pid, sourceID: target, retriesLeft: 3)
+        // Delayed document restores also affect remembered and default targets. Keep
+        // learning suspended until the last read so a restore never becomes a preset.
+        let request = SwitchRequest(generation: generation, pid: pid, sourceID: target,
+                                    verifyAt: now + 0.5, retriesLeft: 3)
         pending = request
         return request
     }
@@ -34,10 +37,13 @@ public struct SwitchState {
         pending == request && frontmostPID == request.pid
     }
 
-    public mutating func finish(_ request: SwitchRequest, now: TimeInterval) {
+    public mutating func finish(_ request: SwitchRequest, lastSelection: TimeInterval?) {
         guard pending == request else { return }
         pending = nil
-        suppressMemoryUntil = max(suppressMemoryUntil, now + 0.25)
+        // Verification alone must not prolong suppression of genuine user changes.
+        if let lastSelection {
+            suppressMemoryUntil = max(suppressMemoryUntil, lastSelection + 0.25)
+        }
     }
 
     public mutating func retry(_ request: SwitchRequest) -> SwitchRequest? {

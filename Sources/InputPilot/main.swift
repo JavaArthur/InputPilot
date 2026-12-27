@@ -28,7 +28,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             configURL = URL(fileURLWithPath: CommandLine.arguments[index + 1])
         }
         model = AppModel(configurationURL: configURL)
-        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item = NSStatusBar.system.statusItem(withLength: 32)
         item.button?.font = .monospacedSystemFont(ofSize: 12, weight: .medium)
         item.menu = NSMenu()
         item.menu?.delegate = self
@@ -52,12 +52,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
     private func updateStatus() {
         item.button?.title = model.menuTitle
         item.button?.toolTip = "应用输入法 · \(model.currentSourceName)\(model.configuration.paused ? " · 已暂停" : "")"
-        item.button?.setAccessibilityLabel("应用输入法：\(model.currentSourceName)")
+        item.button?.setAccessibilityLabel(item.button?.toolTip)
     }
 
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        let current = NSMenuItem(title: "当前：\(model.currentSourceName)", action: nil, keyEquivalent: "")
+        let current = NSMenuItem(title: model.currentSourceName, action: nil, keyEquivalent: "")
+        current.image = NSImage(systemSymbolName: "keyboard", accessibilityDescription: "当前输入法")
         current.isEnabled = false
         menu.addItem(current)
         menu.addItem(.separator())
@@ -70,18 +71,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
             if let app = NSWorkspace.shared.frontmostApplication, let id = app.bundleIdentifier,
                id != Bundle.main.bundleIdentifier, app.activationPolicy == .regular {
                 let rule = AppRule(id: id, name: app.localizedName ?? id, path: app.bundleURL?.path)
-                menu.addItem(ruleMenu(for: rule))
+                let preset = ruleMenu(for: rule)
+                if let icon = app.icon?.copy() as? NSImage {
+                    icon.size = NSSize(width: 16, height: 16)
+                    preset.image = icon
+                }
+                menu.addItem(preset)
             }
             let pause = NSMenuItem(title: model.configuration.paused ? "恢复自动切换" : "暂停自动切换",
                                    action: #selector(togglePause), keyEquivalent: "")
+            pause.image = NSImage(systemSymbolName: model.configuration.paused ? "play" : "pause", accessibilityDescription: nil)
             pause.target = self
             menu.addItem(pause)
         }
         let settings = NSMenuItem(title: "应用规则与设置…", action: #selector(showSettings), keyEquivalent: ",")
+        settings.image = NSImage(systemSymbolName: "gearshape", accessibilityDescription: nil)
         settings.target = self
         menu.addItem(settings)
         menu.addItem(.separator())
         let quit = NSMenuItem(title: "退出应用输入法", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        quit.image = NSImage(systemSymbolName: "power", accessibilityDescription: nil)
         menu.addItem(quit)
     }
 
@@ -103,6 +112,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
         }
         for option in AppRule.policyOptions { add(option.name, option.key) }
         submenu.addItem(.separator())
+        let fixed = NSMenuItem(title: "固定输入法", action: nil, keyEquivalent: "")
+        fixed.isEnabled = false
+        submenu.addItem(fixed)
         for source in model.sources { add(source.name, source.id) }
         item.submenu = submenu
         return item
@@ -117,12 +129,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWind
 
     @objc func showSettings() {
         if window == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 610),
-                                  styleMask: [.titled, .closable, .miniaturizable, .resizable],
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 780, height: 560),
+                                  styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
                                   backing: .buffered, defer: false)
             window.title = "应用输入法"
+            window.titleVisibility = .hidden
+            window.titlebarAppearsTransparent = true
             window.contentView = NSHostingView(rootView: SettingsView(model: model))
-            window.contentMinSize = NSSize(width: 650, height: 520)
+            window.contentMinSize = NSSize(width: 680, height: 480)
             window.delegate = self
             window.isReleasedWhenClosed = false
             window.center()

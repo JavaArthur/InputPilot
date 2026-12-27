@@ -104,8 +104,8 @@ final class RulesTests {
         let nextA = try require(state.activate(pid: 1, bundleID: "a", configuration: config, now: 0.2))
         expectFalse(state.isCurrent(a, frontmostPID: 1))
         expectNil(state.retry(a))
-        state.finish(a, now: 1)
-        state.finish(b, now: 1)
+        state.finish(a, lastSelection: 1)
+        state.finish(b, lastSelection: 1)
         expect(state.isCurrent(nextA, frontmostPID: 1))
     }
 
@@ -115,7 +115,7 @@ final class RulesTests {
         var state = SwitchState()
         let request = try require(state.activate(pid: 1, bundleID: "a", configuration: config, now: 0))
         expectFalse(state.isManualChange(from: "zh", to: "en", bundleID: "a", frontmostPID: 1, now: 1))
-        state.finish(request, now: 1)
+        state.finish(request, lastSelection: 1)
         expectFalse(state.isManualChange(from: "zh", to: "en", bundleID: "a", frontmostPID: 1, now: 1.1))
         expectFalse(state.isManualChange(from: "en", to: "en", bundleID: "a", frontmostPID: 1, now: 2))
         expectFalse(state.isManualChange(from: nil, to: "en", bundleID: "a", frontmostPID: 1, now: 2))
@@ -154,7 +154,7 @@ final class RulesTests {
             request = try require(state.retry(previous))
             expectEqual(request.retriesLeft, expected)
             expectNil(state.retry(previous))
-            state.finish(previous, now: 0.1)
+            state.finish(previous, lastSelection: 0.1)
             expect(state.isCurrent(request, frontmostPID: 1))
         }
         expectNil(state.retry(request))
@@ -166,13 +166,30 @@ final class RulesTests {
         config.defaultSourceID = "en"
         var state = SwitchState()
         let first = try require(state.activate(pid: 1, bundleID: "a", configuration: config, now: 0))
-        state.finish(first, now: 0.15)
+        state.finish(first, lastSelection: 0.15)
         let second = try require(state.activate(pid: 2, bundleID: "b", configuration: config, now: 1))
         expectEqual(second.sourceID, first.sourceID)
         expect(state.isCurrent(second, frontmostPID: 2))
-        state.finish(second, now: 1.05)
-        expectFalse(state.isManualChange(from: "en", to: "zh", bundleID: "b", frontmostPID: 2, now: 1.32))
-        expect(state.isManualChange(from: "en", to: "zh", bundleID: "b", frontmostPID: 2, now: 1.4))
+        expectEqual(second.verifyAt, 1.5)
+        expectFalse(state.isManualChange(from: "en", to: "zh", bundleID: "b", frontmostPID: 2, now: 1.42))
+        state.finish(second, lastSelection: nil)
+        expect(state.isManualChange(from: "en", to: "zh", bundleID: "b", frontmostPID: 2, now: 1.51))
+    }
+
+    func testLateCorrectionDoesNotExtendTheVerificationDeadline() throws {
+        var config = Configuration()
+        config.defaultSourceID = "en"
+        var state = SwitchState()
+        let request = try require(state.activate(pid: 1, bundleID: "a", configuration: config, now: 0))
+        expectEqual(request.verifyAt, 0.5)
+        let retry = try require(state.retry(request))
+        expectEqual(retry.verifyAt, request.verifyAt)
+        state.finish(retry, lastSelection: 0.5)
+        expectFalse(state.isManualChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 0.70))
+        expect(state.isManualChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 0.76))
+        config.rules = [AppRule(id: "a", name: "A", policy: .fixed, inputSourceID: "en")]
+        let fixed = try require(state.activate(pid: 1, bundleID: "a", configuration: config, now: 1))
+        expectEqual(fixed.verifyAt, 1.5)
     }
 
     func testKeepCurrentStillAllowsLearningAfterActivation() {

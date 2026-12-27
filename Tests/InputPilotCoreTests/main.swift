@@ -39,6 +39,7 @@ let checks: [(String, () throws -> Void)] = [
     ("pause-invalidation", suite.testPauseAndOwnWindowInvalidateWork),
     ("bounded-retry", suite.testRetryBudgetIsBoundedAndIndependentPerActivation),
     ("same-target-verification", suite.testSameTargetStillNeedsVerificationOnActivation),
+    ("late-correction", suite.testLateCorrectionDoesNotExtendTheVerificationDeadline),
     ("keep-current", suite.testKeepCurrentStillAllowsLearningAfterActivation),
     ("persistence-corruption", suite.testConfigurationRoundTripAndCorruptionPreserved),
     ("legacy-schema", suite.testLegacyRememberEntriesRemainExplicit),
