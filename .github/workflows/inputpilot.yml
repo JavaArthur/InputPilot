@@ -1,39 +1,19 @@
-name: InputPilot on macOS
-on:
-  push:
-    branches: [codex/inputpilot-window-checks]
-  pull_request:
-    branches: [main]
-  workflow_dispatch:
+import AppKit
 
-permissions:
-  contents: read
-
-jobs:
-  native:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [macos-15-intel, macos-26]
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          persist-credentials: false
-      - name: Check rules and build the app
+let app = NSApplication.shared
+app.setActivationPolicy(.regular)
+let window = NSWindow(contentRect: NSRect(x: 100, y: 100, width: 420, height: 180),
+                      styleMask: [.titled, .closable], backing: .buffered, defer: false)
+window.title = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "InputPilot Test"
+let field = NSTextField(frame: NSRect(x: 30, y: 60, width: 360, height: 28))
+field.placeholderString = "InputPilot integration fixture"
+window.contentView?.addSubview(field)
+window.initialFirstResponder = field
+window.makeKeyAndOrderFront(nil)
+window.makeFirstResponder(field)
+app.run()
+      - name: Verify adapter behavior on the isolated desktop
         run: |
-          swift run InputPilotCoreChecks
-          scripts/build-app.sh
-          codesign --verify --deep --strict dist/InputPilot.app
-      - name: Prepare the disposable desktop
-        run: |
-          open -a Finder
-          swift scripts/prepare-ci-inputs.swift
-          dist/InputPilot.app/Contents/MacOS/InputPilot --list-inputs
-      - name: Exercise four native windows and real keyboard sources
-        run: |
-          mkdir -p verification
-          swiftc scripts/Fixture.swift -o verification/Fixture
-          swiftc scripts/smoke.swift -o verification/smoke
-          verification/smoke "$PWD"
+          open -g -a TextEdit
+          open -g -a Calculator
+          scripts/check-adapters.sh

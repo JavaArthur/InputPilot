@@ -8,5 +8,7 @@ window.title = Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? Stri
 let field = NSTextField(frame: NSRect(x: 30, y: 60, width: 360, height: 28))
 field.placeholderString = "InputPilot integration fixture"
 window.contentView?.addSubview(field)
+window.initialFirstResponder = field
 window.makeKeyAndOrderFront(nil)
+window.makeFirstResponder(field)
 app.run()

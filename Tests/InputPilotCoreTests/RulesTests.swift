@@ -187,6 +187,9 @@ final class RulesTests {
         state.finish(retry, lastSelection: 0.35)
         expectFalse(state.isManualChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 0.55))
         expect(state.isManualChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 0.61))
+        config.rules = [AppRule(id: "a", name: "A", policy: .fixed, inputSourceID: "en")]
+        let fixed = try require(state.activate(pid: 1, bundleID: "a", configuration: config, now: 1))
+        expectEqual(fixed.verifyAt, 1.45)
     }
 
     func testKeepCurrentStillAllowsLearningAfterActivation() {

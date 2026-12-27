@@ -33,13 +33,17 @@ func wait(_ seconds: Double) {
     RunLoop.current.run(until: Date().addingTimeInterval(seconds))
 }
 func select(_ id: String, settle: Double = 0.8) throws {
+    let start = ProcessInfo.processInfo.systemUptime
     let filter = [kTISPropertyInputSourceID!: id] as CFDictionary
     guard let list = TISCreateInputSourceList(filter, false)?.takeRetainedValue() as? [TISInputSource],
           let input = list.first, TISSelectInputSource(input) == noErr else {
         throw failure("Cannot select \(id)")
     }
     wait(settle)
-    guard current() == id else { throw failure("Could not establish input \(id)") }
+    guard current() == id else {
+        let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+        throw failure("Expected \(id), got \(current() ?? "unknown") after \(elapsed) ms")
+    }
 }
 func check(_ name: String, _ app: NSRunningApplication, _ condition: @autoclosure () throws -> Bool) throws {
     guard pilot?.isTerminated == false, app.isActive else { throw failure("Lost pilot or focus during \(name)") }
