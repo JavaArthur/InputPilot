@@ -188,9 +188,12 @@ func run() throws {
     try check("automatic switch did not write memory", d, try remembered("D") == nil)
 
     // Both D and A start on ABC. Simulate a document restoring a different input after activation.
-    func checkDocumentRestore(in app: NSRunningApplication, after delay: Double, name: String) throws {
+    func checkDocumentRestore(in app: NSRunningApplication, after delay: Double,
+                              fromRequest: Bool = false, name: String) throws {
         let start = ProcessInfo.processInfo.systemUptime
-        try focus(app, settle: delay)
+        try focus(app, settle: 0)
+        let remaining = fromRequest ? start + delay - ProcessInfo.processInfo.systemUptime : delay
+        if remaining > 0 { wait(remaining) }
         guard current() == english else { throw failure("Expected ABC before document restore") }
         if fm.fileExists(atPath: marker.path) { try fm.removeItem(at: marker) }
         let requested = ProcessInfo.processInfo.systemUptime
@@ -207,16 +210,25 @@ func run() throws {
     try checkDocumentRestore(in: d, after: 0.20, name: "default restored after document drift")
     try check("document drift did not create memory", d, try remembered("D") == nil)
     try checkDocumentRestore(in: a, after: 0.20, name: "document restore after 200 ms corrected")
+    try checkDocumentRestore(in: d, after: 0.761, name: "late default restore corrected")
+    try check("late restore did not create memory", d, try remembered("D") == nil)
+    try focus(a)
+    try checkDocumentRestore(in: d, after: 1.944, fromRequest: true, name: "slow default restore corrected")
+    try check("slow restore did not create memory", d, try remembered("D") == nil)
+    try checkDocumentRestore(in: a, after: 0.58, fromRequest: true, name: "slow fixed rule restore corrected")
+    // Programmatic selections do not include a physical gesture. Test them
+    // outside the quiet-restore window. AdapterChecks covers earlier gestures.
+    wait(2.6)
     try select(chinese)
     try check("manual override after stabilization preserved", a, current() == chinese)
-    try focus(c)
+    try focus(c, settle: 2.7)
     try check("C restores previous source", c, current() == chinese)
     try select(english)
     try check("manual change persisted", c, try remembered("C") == english)
     try focus(b)
     try focus(c)
     try check("C restores new memory", c, current() == english)
-    try focus(a)
+    try focus(a, settle: 2.7)
     try select(chinese)
     try check("fixed rule did not learn manual source", a, try remembered("A") == nil)
     try focus(b)
@@ -229,7 +241,7 @@ func run() throws {
     wait(0.9)
     try check("rapid switch finishes on A", a, current() == english)
 
-    try focus(d)
+    try focus(d, settle: 2.7)
     try select(chinese)
     try check("D learned manual input", d, try remembered("D") == chinese)
     try stopPilot()
@@ -239,7 +251,7 @@ func run() throws {
     try check("memory survives restart", c, current() == english)
     try focus(d)
     try check("D restores learned input", d, current() == chinese)
-    try focus(c)
+    try focus(c, settle: 2.7)
     try select(chinese)
     try stopPilot()
     var config = try readConfig()

@@ -54,9 +54,12 @@ struct AdapterChecks {
               let c = apps[2].bundleIdentifier else { throw CheckFailure("Need three regular app identities") }
         let workspace = NSWorkspace.shared.notificationCenter
         var active: NSRunningApplication?
-        func focus(_ app: NSRunningApplication, wait: Double = 0.65) {
+        func activate(_ app: NSRunningApplication) {
             active = app
             workspace.post(name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        }
+        func focus(_ app: NSRunningApplication, wait: Double = 0.65) {
+            activate(app)
             settle(wait)
         }
         func select(_ id: String, line: Int = #line) throws {
@@ -70,7 +73,11 @@ struct AdapterChecks {
             }
         }
 
-        var model = AppModel(configurationURL: file, frontmost: { active })
+        // TIS calls here do not generate key or click events. Vary only the
+        // elapsed interaction time to compare identical source changes.
+        var interactionAge: TimeInterval = 0.05
+        var model = AppModel(configurationURL: file, frontmost: { active },
+                             recentInteractionAge: { interactionAge })
         defer {
             model.stop()
             if InputSources.currentID() != original {
@@ -83,35 +90,38 @@ struct AdapterChecks {
         model.setSelection(original, for: a, adding: AppRule(id: a, name: "A"))
         model.setSelection("@remember", for: b, adding: AppRule(id: b, name: "B"))
         try check("quick rules", try ConfigurationFile.load(file).rules.count == 2)
-        func simulateDocumentRestore(in app: NSRunningApplication) throws {
-            focus(app, wait: 0.15)
-            guard InputSources.currentID() == original else { throw CheckFailure("Unexpected initial input") }
+        func simulateDocumentRestore(in app: NSRunningApplication, after delay: TimeInterval = 0.15,
+                                     from expected: String, to drift: String) throws {
+            interactionAge = .infinity
+            defer { interactionAge = 0.05 }
+            focus(app, wait: delay)
+            guard InputSources.currentID() == expected else { throw CheckFailure("Unexpected initial input") }
             // Pumping the run loop can also run the correction. Observe the intermediate
             // source immediately and via the same change callback used by the menu bar.
             var observed = false
             model.onStatusChange = { [weak model] in
-                if model?.currentSourceID == other { observed = true }
+                if model?.currentSourceID == drift { observed = true }
             }
             defer { model.onStatusChange = nil }
-            guard catalog.select(other) == noErr else { throw CheckFailure("Could not request drift") }
-            let immediate = InputSources.currentID() == other
-            settle()
-            print("Intermediate source \(other) observed directly=\(immediate), menu=\(observed)")
+            guard catalog.select(drift) == noErr else { throw CheckFailure("Could not request drift") }
+            let immediate = InputSources.currentID() == drift
+            settle(0.9)
+            print("Intermediate source \(drift) observed directly=\(immediate), menu=\(observed)")
             guard immediate || observed else { throw CheckFailure("Intermediate source never observed") }
         }
-        try simulateDocumentRestore(in: apps[0])
+        try simulateDocumentRestore(in: apps[0], from: original, to: other)
         try check("matching source then late drift", InputSources.currentID() == original)
         try select(other)
         try check("fixed rule ignores temporary changes", model.configuration.remembered[a] == nil)
         let fileID = try fm.attributesOfItem(atPath: file.path)[.systemFileNumber] as? NSNumber
         model.setSelection(original, for: a)
-        settle()
+        settle(0.8)
         try check("repeat preset reapplied", InputSources.currentID() == original)
         try check("unchanged preset avoids rewrite", try fm.attributesOfItem(atPath: file.path)[.systemFileNumber] as? NSNumber == fileID)
         try select(other)
         focus(apps[1])
         try check("global fallback never learned", InputSources.currentID() == original && model.configuration.remembered[b] == nil)
-        try simulateDocumentRestore(in: apps[1])
+        try simulateDocumentRestore(in: apps[1], from: original, to: other)
         try check("late drift corrected without learning", InputSources.currentID() == original && model.configuration.remembered[b] == nil)
         try select(other)
         try check("TIS notification persisted", try ConfigurationFile.load(file).remembered[b] == other)
@@ -119,6 +129,15 @@ struct AdapterChecks {
         try check("fixed source restored", InputSources.currentID() == original)
         focus(apps[1])
         try check("explicit memory restored", InputSources.currentID() == other)
+        let beforeDrift = try Data(contentsOf: file)
+        try simulateDocumentRestore(in: apps[1], after: 1.944, from: other, to: original)
+        try check("slow restore returned to remembered source", InputSources.currentID() == other)
+        try check("slow restore preserved config bytes", try Data(contentsOf: file) == beforeDrift)
+        focus(apps[1], wait: 0.761)
+        try select(original)
+        try check("recent interaction still updates memory", try ConfigurationFile.load(file).remembered[b] == original)
+        try select(other)
+        try check("second manual selection remains in control", try ConfigurationFile.load(file).remembered[b] == other)
         for _ in 0..<4 {
             focus(apps[0], wait: 0.02)
             focus(apps[1], wait: 0.02)
@@ -139,23 +158,66 @@ struct AdapterChecks {
         model.setPaused(false)
         settle()
         try check("resume", InputSources.currentID() == other)
-        focus(apps[0], wait: 0.04)
+        // Post both events on the same main-actor turn. A timed run-loop spin
+        // can overshoot the first selection and cancel an already completed switch.
+        activate(apps[0])
         workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
-        settle()
+        settle(0.9)
         try check("sleep cancels request", InputSources.currentID() == other)
+        focus(apps[0])
+        try check("activation while sleeping stays suspended", InputSources.currentID() == other)
+        workspace.post(name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
         workspace.post(name: NSWorkspace.didWakeNotification, object: nil)
         settle()
+        try check("wake waits for inactive session", InputSources.currentID() == other)
+        workspace.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        settle()
         try check("wake reapplies target", InputSources.currentID() == original)
+        // Also cancel after the initial read, while a fixed rule can still
+        // correct drift. The inactive session must leave the new input alone.
+        focus(apps[0], wait: 0.15)
+        workspace.post(name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+        try select(other)
+        settle(0.4)
+        try check("session exit cancels delayed verification", InputSources.currentID() == other)
+        try select(original)
+        focus(apps[1])
+        try check("inactive session ignores activation", InputSources.currentID() == original)
+        try select(other)
+        try select(original)
+        try check("inactive session did not learn", try ConfigurationFile.load(file).remembered[b] == other)
+        workspace.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        settle()
+        try check("returning to session restores memory", InputSources.currentID() == other)
         model.stop()
-        model = AppModel(configurationURL: file, frontmost: { active })
+        try select(original)
+        // Simulate the previous source becoming disabled before its catalog notification.
+        var disabled: String?
+        model = AppModel(configurationURL: file, frontmost: { active }, isSourceEnabled: {
+            $0 != disabled && InputSources.isEnabled($0)
+        }, recentInteractionAge: { 0.05 })
         model.start()
         focus(apps[1])
         try check("restart restores memory", InputSources.currentID() == other)
+        disabled = other
+        var observedFallback = false
+        model.onStatusChange = { [weak model] in
+            if model?.currentSourceID == original { observedFallback = true }
+        }
+        guard catalog.select(original) == noErr else { throw CheckFailure("Could not select fallback") }
+        settle()
+        model.onStatusChange = nil
+        try check("system selected fallback", observedFallback)
+        try check("disabled source fallback not learned", try ConfigurationFile.load(file).remembered[b] == other)
+        disabled = nil
         model.forget(b)
         settle()
         try check("clear memory only", InputSources.currentID() == original && model.configuration.remembered[b] == nil && model.rules.count == 3)
         let corrupt = Data("invalid".utf8)
         try corrupt.write(to: file)
+        model.setPaused(true)
+        try check("damage during use blocks a stale save",
+                  try Data(contentsOf: file) == corrupt && model.configuration.paused && model.configurationError != nil)
         model.reloadConfiguration()
         model.setPaused(false)
         try check("read-only mode preserves damaged file", try Data(contentsOf: file) == corrupt && model.configuration.paused && model.configurationError != nil)
@@ -172,6 +234,14 @@ struct AdapterChecks {
         try check("batch preserves existing rules", try model.message != nil && ConfigurationFile.load(file) == batch)
         model.addApps(urls: [thirdURL, directory], selection: other)
         try check("invalid batch saves no partial changes", try model.configuration == batch && ConfigurationFile.load(file) == batch)
+        var restored = batch
+        restored.rememberUnconfigured = false
+        try ConfigurationFile.save(restored, to: file)
+        model.removeApp(a)
+        try check("restored backup survives a stale edit",
+                  try ConfigurationFile.load(file) == restored && model.configurationError != nil && model.configuration.paused)
+        model.reloadConfiguration()
+        try check("reload reads restored backup", model.configuration == restored && model.configurationError == nil)
         try fm.removeItem(at: file)
         try fm.createDirectory(at: file, withIntermediateDirectories: false)
         let previousMessage = model.message

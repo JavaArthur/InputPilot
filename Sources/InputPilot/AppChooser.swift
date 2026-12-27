@@ -159,7 +159,9 @@ struct AppChooser: View {
             return app.bundleURL
         }
         model.addApps(urls: checked + browsed, selection: selection)
-        if model.message == nil {
+        if model.configurationError != nil {
+            dismiss()
+        } else if model.message == nil {
             onAdded()
             dismiss()
         }

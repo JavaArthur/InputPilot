@@ -39,7 +39,7 @@ public struct Configuration: Codable, Equatable {
         target(for: rule.id, rule: rule, available: available)
     }
 
-    private func target(for bundleID: String, rule: AppRule?, available: Set<String>?) -> String? {
+    func target(for bundleID: String, rule: AppRule?, available: Set<String>?) -> String? {
         if rule?.policy == .fixed { return rule?.inputSourceID }
         if remembers(rule), let id = remembered[bundleID], available?.contains(id) != false {
             return id
@@ -56,8 +56,9 @@ public struct Configuration: Codable, Equatable {
     }
 
     public mutating func remember(_ sourceID: String, for app: AppRule) {
+        guard !paused, !app.id.isEmpty else { return }
         let rule = rules.first { $0.id == app.id }
-        guard !paused, remembers(rule), remembered[app.id] != sourceID else { return }
+        guard remembers(rule), remembered[app.id] != sourceID else { return }
         remembered[app.id] = sourceID
         if rule == nil {
             rules.append(AppRule(id: app.id, name: app.name, path: app.path, policy: .automatic))
@@ -92,32 +93,58 @@ public struct Configuration: Codable, Equatable {
 public enum ConfigurationError: LocalizedError {
     case unsupportedVersion(Int)
     case invalidRule(String)
+    case changedOnDisk
 
     public var errorDescription: String? {
         switch self {
         case .unsupportedVersion(let version): return "不支持配置版本 \(version)。"
         case .invalidRule(let id): return "应用规则重复或缺少必要字段（\(id)）。"
+        case .changedOnDisk: return "配置文件已在外部更改，本次修改未保存。"
         }
     }
 }
 
 public enum ConfigurationFile {
+    public struct Snapshot {
+        public let configuration: Configuration
+        // Keep the original bytes even when decoding migrates an older schema.
+        fileprivate let raw: Data?
+    }
+
     public static func load(_ url: URL) throws -> Configuration {
-        let data: Data
-        do {
-            data = try Data(contentsOf: url)
-        } catch CocoaError.fileReadNoSuchFile {
-            return Configuration()
+        try read(url).configuration
+    }
+
+    public static func read(_ url: URL) throws -> Snapshot {
+        guard let data = try contents(of: url) else {
+            return Snapshot(configuration: Configuration(), raw: nil)
         }
         var config = try JSONDecoder().decode(Configuration.self, from: data)
         try config.validateAndMigrate()
-        return config
+        return Snapshot(configuration: config, raw: data)
     }
 
-    public static func save(_ configuration: Configuration, to url: URL) throws {
-        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+    @discardableResult
+    public static func save(_ configuration: Configuration, to url: URL,
+                            replacing snapshot: Snapshot? = nil) throws -> Snapshot {
+        var config = configuration
+        try config.validateAndMigrate()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
-        try encoder.encode(configuration).write(to: url, options: .atomic)
+        let data = try encoder.encode(config)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        if let snapshot, try contents(of: url) != snapshot.raw {
+            throw ConfigurationError.changedOnDisk
+        }
+        try data.write(to: url, options: .atomic)
+        return Snapshot(configuration: config, raw: data)
+    }
+
+    private static func contents(of url: URL) throws -> Data? {
+        do {
+            return try Data(contentsOf: url)
+        } catch CocoaError.fileReadNoSuchFile {
+            return nil
+        }
     }
 }

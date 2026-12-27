@@ -114,14 +114,14 @@ final class RulesTests {
         config.defaultSourceID = "en"
         var state = SwitchState()
         let request = try require(state.activate(pid: 1, bundleID: "a", configuration: config, now: 0))
-        expectFalse(state.isManualChange(from: "zh", to: "en", bundleID: "a", frontmostPID: 1, now: 1))
+        expectEqual(state.sourceChange(from: "zh", to: "en", bundleID: "a", frontmostPID: 1, now: 1, interactionAge: 0.05), .ignore)
         state.finish(request, lastSelection: 1)
-        expectFalse(state.isManualChange(from: "zh", to: "en", bundleID: "a", frontmostPID: 1, now: 1.1))
-        expectFalse(state.isManualChange(from: "en", to: "en", bundleID: "a", frontmostPID: 1, now: 2))
-        expectFalse(state.isManualChange(from: nil, to: "en", bundleID: "a", frontmostPID: 1, now: 2))
-        expectFalse(state.isManualChange(from: "en", to: "zh", bundleID: "b", frontmostPID: 1, now: 2))
-        expectFalse(state.isManualChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 2, now: 2))
-        expect(state.isManualChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 2))
+        expectEqual(state.sourceChange(from: "zh", to: "en", bundleID: "a", frontmostPID: 1, now: 1.1, interactionAge: 0.05), .confirmed)
+        expectEqual(state.sourceChange(from: "en", to: "en", bundleID: "a", frontmostPID: 1, now: 2, interactionAge: 0.05), .ignore)
+        expectEqual(state.sourceChange(from: nil, to: "en", bundleID: "a", frontmostPID: 1, now: 2, interactionAge: 0.05), .ignore)
+        expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "b", frontmostPID: 1, now: 2, interactionAge: 0.05), .ignore)
+        expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 2, now: 2, interactionAge: 0.05), .ignore)
+        expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 2, interactionAge: 0.05), .manual)
     }
 
     func testPauseAndOwnWindowInvalidateWork() throws {
@@ -171,9 +171,9 @@ final class RulesTests {
         expectEqual(second.sourceID, first.sourceID)
         expect(state.isCurrent(second, frontmostPID: 2))
         expectEqual(second.verifyAt, 1.5)
-        expectFalse(state.isManualChange(from: "en", to: "zh", bundleID: "b", frontmostPID: 2, now: 1.42))
+        expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "b", frontmostPID: 2, now: 1.42, interactionAge: 0.05), .ignore)
         state.finish(second, lastSelection: nil)
-        expect(state.isManualChange(from: "en", to: "zh", bundleID: "b", frontmostPID: 2, now: 1.51))
+        expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "b", frontmostPID: 2, now: 1.51, interactionAge: 0.05), .manual)
     }
 
     func testLateCorrectionDoesNotExtendTheVerificationDeadline() throws {
@@ -185,18 +185,70 @@ final class RulesTests {
         let retry = try require(state.retry(request))
         expectEqual(retry.verifyAt, request.verifyAt)
         state.finish(retry, lastSelection: 0.5)
-        expectFalse(state.isManualChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 0.70))
-        expect(state.isManualChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 0.76))
+        expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 0.70, interactionAge: 0.05), .ignore)
+        expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 0.76, interactionAge: 0.05), .manual)
         config.rules = [AppRule(id: "a", name: "A", policy: .fixed, inputSourceID: "en")]
         let fixed = try require(state.activate(pid: 1, bundleID: "a", configuration: config, now: 1))
-        expectEqual(fixed.verifyAt, 1.5)
+        expectEqual(fixed.verifyAt, 1.7)
     }
 
     func testKeepCurrentStillAllowsLearningAfterActivation() {
         var state = SwitchState()
         expectNil(state.activate(pid: 1, bundleID: "a", configuration: Configuration(), now: 0))
-        expectFalse(state.isManualChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 0.1))
-        expect(state.isManualChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 1))
+        expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 0.1, interactionAge: 0.05), .ignore)
+        expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 1, interactionAge: 0.05), .manual)
+    }
+
+    func testQuietRestoreCorrectsOnceAndExpires() throws {
+        var config = Configuration()
+        config.defaultSourceID = "en"
+        // At 700 ms the last selection's 250 ms memory cooldown still applies.
+        for time in [0.700, 0.761, 1.944] {
+            var state = SwitchState()
+            let request = try require(state.activate(pid: 1, bundleID: "a", configuration: config, now: 0))
+            state.finish(request, lastSelection: 0.5)
+            let action = state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1,
+                                            now: time, interactionAge: .infinity)
+            guard case .restore(let correction) = action else { expect(false); return }
+            expectEqual(correction.sourceID, "en")
+            expect(state.isCurrent(correction, frontmostPID: 1))
+            expectNil(state.retry(correction))
+            state.finish(correction, lastSelection: time)
+            expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1,
+                                           now: time + 0.3, interactionAge: .infinity), .ignore)
+            expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1,
+                                           now: 2.5, interactionAge: .infinity), .manual)
+        }
+    }
+
+    func testLateTargetConfirmedAndManualOverridePreserved() throws {
+        var config = Configuration()
+        config.defaultSourceID = "en"
+        var state = SwitchState()
+        let request = try require(state.activate(pid: 1, bundleID: "a", configuration: config, now: 0))
+        state.finish(request, lastSelection: 0.4)
+        expectEqual(state.sourceChange(from: "zh", to: "en", bundleID: "a", frontmostPID: 1,
+                                       now: 1.944, interactionAge: 0.02), .confirmed)
+        expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1,
+                                       now: 2, interactionAge: 0.05), .manual)
+        expectEqual(state.sourceChange(from: "zh", to: "en", bundleID: "a", frontmostPID: 1,
+                                       now: 2.4, interactionAge: .infinity), .manual)
+    }
+
+    func testSwitchingAppsCancelsLateRestore() throws {
+        var config = Configuration()
+        config.remember("en", for: app)
+        var state = SwitchState()
+        let request = try require(state.activate(pid: 1, bundleID: "a", configuration: config, now: 0))
+        state.finish(request, lastSelection: nil)
+        let action = state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1,
+                                        now: 0.9, interactionAge: 0.9)
+        guard case .restore(let correction) = action else { expect(false); return }
+        expectNil(state.activate(pid: 2, bundleID: "b", configuration: config, now: 1))
+        expectFalse(state.isCurrent(correction, frontmostPID: 1))
+        state.finish(correction, lastSelection: 2)
+        expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "b", frontmostPID: 2,
+                                       now: 1.4, interactionAge: .infinity), .manual)
     }
 
     func testConfigurationRoundTripAndCorruptionPreserved() throws {
@@ -215,6 +267,56 @@ final class RulesTests {
         try expectEqual(try Data(contentsOf: url), broken)
     }
 
+    func testSnapshotTracksSuccessiveSavesAndExternalChanges() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let missing = try ConfigurationFile.read(url)
+        var config = missing.configuration
+        config.remember("zh", for: app)
+        let first = try ConfigurationFile.save(config, to: url, replacing: missing)
+        expectEqual(first.configuration, config)
+        config.paused = true
+        let second = try ConfigurationFile.save(config, to: url, replacing: first)
+        try expectEqual(try ConfigurationFile.load(url), config)
+
+        func expectConflict(_ snapshot: ConfigurationFile.Snapshot) throws {
+            do {
+                try ConfigurationFile.save(Configuration(), to: url, replacing: snapshot)
+                expect(false)
+            } catch ConfigurationError.changedOnDisk {}
+        }
+
+        let saved = try Data(contentsOf: url)
+        try expectConflict(missing)
+        try expectConflict(first)
+        try expectEqual(try Data(contentsOf: url), saved)
+        for external in [try JSONEncoder().encode(first.configuration), saved + Data([0x0A]), Data()] {
+            try external.write(to: url)
+            try expectConflict(second)
+            try expectEqual(try Data(contentsOf: url), external)
+        }
+        try FileManager.default.removeItem(at: url)
+        try expectConflict(second)
+        expectFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testSnapshotPreservesReadErrors() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let missing = try ConfigurationFile.read(url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        do {
+            try ConfigurationFile.save(Configuration(), to: url, replacing: missing)
+            expect(false)
+        } catch is CocoaError {}
+    }
+
+    func testEmptyAppIDCannotBeRemembered() {
+        var config = Configuration()
+        config.remember("zh", for: AppRule(id: "", name: "A"))
+        expectEqual(config, Configuration())
+    }
+
     func testLegacyRememberEntriesRemainExplicit() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -224,14 +326,15 @@ final class RulesTests {
              "remembered":{"a":"zh"}}
             """.utf8)
         try legacy.write(to: url)
-        let config = try ConfigurationFile.load(url)
+        let original = try ConfigurationFile.read(url)
+        let config = original.configuration
         expectEqual(config.schemaVersion, Configuration.currentVersion)
         expectEqual(config.rules, [app])
         expectFalse(config.rememberUnconfigured)
         expectEqual(config.target(for: "a"), "zh")
         expectEqual(config.target(for: "b"), "en")
         try expectEqual(try Data(contentsOf: url), legacy)
-        try ConfigurationFile.save(config, to: url)
+        try ConfigurationFile.save(config, to: url, replacing: original)
         let saved = try JSONDecoder().decode(Configuration.self, from: Data(contentsOf: url))
         expectEqual(saved, config)
     }
@@ -244,6 +347,9 @@ final class RulesTests {
                       [AppRule(id: "a", name: "A", policy: .fixed, inputSourceID: "")]] {
             var config = Configuration()
             config.rules = rules
+            try ConfigurationFile.save(Configuration(), to: url)
+            expectThrows(try ConfigurationFile.save(config, to: url))
+            try expectEqual(try ConfigurationFile.load(url), Configuration())
             let data = try JSONEncoder().encode(config)
             try data.write(to: url)
             expectThrows(try ConfigurationFile.load(url))
