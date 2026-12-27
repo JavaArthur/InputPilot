@@ -7,7 +7,8 @@ guard env["GITHUB_ACTIONS"] == "true", env["RUNNER_ENVIRONMENT"] == "github-host
     print("Only run this on a disposable GitHub-hosted macOS runner.")
     exit(2)
 }
-for id in ["com.apple.keylayout.ABC", "com.apple.inputmethod.SCIM.ITABC"] {
+// macOS requires the parent keyboard input method before enabling its Pinyin mode.
+for id in ["com.apple.keylayout.ABC", "com.apple.inputmethod.SCIM", "com.apple.inputmethod.SCIM.ITABC"] {
     let filter = [kTISPropertyInputSourceID!: id] as CFDictionary
     guard let list = TISCreateInputSourceList(filter, true)?.takeRetainedValue() as? [TISInputSource],
           let source = list.first else {
