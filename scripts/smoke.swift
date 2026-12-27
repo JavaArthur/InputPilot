@@ -188,9 +188,12 @@ func run() throws {
     try check("automatic switch did not write memory", d, try remembered("D") == nil)
 
     // Both D and A start on ABC. Simulate a document restoring a different input after activation.
-    func checkDocumentRestore(in app: NSRunningApplication, after delay: Double, name: String) throws {
+    func checkDocumentRestore(in app: NSRunningApplication, after delay: Double,
+                              fromRequest: Bool = false, name: String) throws {
         let start = ProcessInfo.processInfo.systemUptime
-        try focus(app, settle: delay)
+        try focus(app, settle: 0)
+        let remaining = fromRequest ? start + delay - ProcessInfo.processInfo.systemUptime : delay
+        if remaining > 0 { wait(remaining) }
         guard current() == english else { throw failure("Expected ABC before document restore") }
         if fm.fileExists(atPath: marker.path) { try fm.removeItem(at: marker) }
         let requested = ProcessInfo.processInfo.systemUptime
@@ -207,6 +210,8 @@ func run() throws {
     try checkDocumentRestore(in: d, after: 0.20, name: "default restored after document drift")
     try check("document drift did not create memory", d, try remembered("D") == nil)
     try checkDocumentRestore(in: a, after: 0.20, name: "document restore after 200 ms corrected")
+    try focus(d)
+    try checkDocumentRestore(in: a, after: 0.58, fromRequest: true, name: "slow fixed rule restore corrected")
     try select(chinese)
     try check("manual override after stabilization preserved", a, current() == chinese)
     try focus(c)

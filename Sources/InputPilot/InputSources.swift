@@ -48,6 +48,12 @@ struct InputSources {
         return Unmanaged<CFString>.fromOpaque(pointer).takeUnretainedValue() as String
     }
 
+    static func isEnabled(_ id: String) -> Bool {
+        let filter = [kTISPropertyInputSourceID!: id, kTISPropertyInputSourceIsEnabled!: kCFBooleanTrue!] as CFDictionary
+        guard let list = TISCreateInputSourceList(filter, false)?.takeRetainedValue() else { return false }
+        return CFArrayGetCount(list) > 0
+    }
+
     static func currentID() -> String? {
         guard let source = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue() else { return nil }
         return string(source, kTISPropertyInputSourceID)

@@ -29,6 +29,10 @@ final class AppModel: NSObject, ObservableObject {
 
     let configurationURL: URL
     private let frontmost: () -> NSRunningApplication?
+    private let isSourceEnabled: (String) -> Bool
+    private var savedSnapshot: ConfigurationFile.Snapshot?
+    private var sleeping = false
+    private var inactiveSession = false
     private var catalog = InputSources()
     private var sortedRules: [AppRule]?
     private var state = SwitchState()
@@ -37,8 +41,10 @@ final class AppModel: NSObject, ObservableObject {
     var onStatusChange: (() -> Void)?
 
     init(configurationURL: URL? = nil,
-         frontmost: @escaping () -> NSRunningApplication? = { NSWorkspace.shared.frontmostApplication }) {
+         frontmost: @escaping () -> NSRunningApplication? = { NSWorkspace.shared.frontmostApplication },
+         isSourceEnabled: @escaping (String) -> Bool = InputSources.isEnabled) {
         self.frontmost = frontmost
+        self.isSourceEnabled = isSourceEnabled
         self.configurationURL = configurationURL ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("InputPilot/config.json")
         super.init()
@@ -81,13 +87,21 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     func stop() {
-        suspendSwitching()
+        cancelSwitching()
+        sleeping = false
+        inactiveSession = false
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         NotificationCenter.default.removeObserver(self)
         DistributedNotificationCenter.default().removeObserver(self)
     }
 
-    @objc private func suspendSwitching(_ notification: Notification? = nil) {
+    @objc private func suspendSwitching(_ notification: Notification) {
+        if notification.name == NSWorkspace.willSleepNotification { sleeping = true }
+        if notification.name == NSWorkspace.sessionDidResignActiveNotification { inactiveSession = true }
+        cancelSwitching()
+    }
+
+    private func cancelSwitching() {
         switchTask?.cancel()
         switchTask = nil
         _ = state.activate(pid: nil, bundleID: nil, configuration: configuration, now: now)
@@ -105,6 +119,9 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     @objc private func refreshAndActivate(_ notification: Notification) {
+        if notification.name == NSWorkspace.didWakeNotification { sleeping = false }
+        if notification.name == NSWorkspace.sessionDidBecomeActiveNotification { inactiveSession = false }
+        guard !sleeping, !inactiveSession else { return }
         refreshSources()
         activateFrontmost()
     }
@@ -126,6 +143,7 @@ final class AppModel: NSObject, ObservableObject {
     private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
 
     @objc private func activateFrontmost(_ notification: Notification? = nil) {
+        guard !sleeping, !inactiveSession else { return }
         switchTask?.cancel()
         switchTask = nil
         if switchError != nil { switchError = nil }
@@ -182,10 +200,16 @@ final class AppModel: NSObject, ObservableObject {
         guard let sourceID = InputSources.currentID(), previousID != sourceID else { return }
         if !catalog.ids.contains(sourceID) { refreshSources() }
         updateCurrentSource(sourceID)
-        guard !configuration.paused, catalog.ids.contains(sourceID),
-              let app = frontmost(), let bundleID = app.bundleIdentifier,
+        guard !sleeping, !inactiveSession, !configuration.paused, let previousID, catalog.ids.contains(sourceID),
+              let app = frontmost(), let bundleID = app.bundleIdentifier, !bundleID.isEmpty,
               state.isManualChange(from: previousID, to: sourceID, bundleID: bundleID,
                                    frontmostPID: app.processIdentifier, now: now) else { return }
+        // A forced fallback can be reported before the enabled-source list changes.
+        guard isSourceEnabled(previousID) else {
+            refreshSources()
+            activateFrontmost()
+            return
+        }
         persist(reapply: false) {
             $0.remember(sourceID, for: AppRule(id: bundleID, name: app.localizedName ?? bundleID, path: app.bundleURL?.path))
         }
@@ -193,10 +217,13 @@ final class AppModel: NSObject, ObservableObject {
 
     private func loadConfiguration() {
         do {
-            configuration = try ConfigurationFile.load(configurationURL)
+            let snapshot = try ConfigurationFile.read(configurationURL)
+            savedSnapshot = snapshot
+            configuration = snapshot.configuration
             configurationError = nil
             message = nil
         } catch {
+            savedSnapshot = nil
             configuration = Configuration()
             configuration.paused = true
             configurationError = "无法读取配置，已暂停并保留原文件。\(error.localizedDescription)"
@@ -211,12 +238,18 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     private func persist(reapply: Bool = true, _ edit: (inout Configuration) -> Void) {
-        guard configurationError == nil else { return }
+        guard configurationError == nil, let savedSnapshot else { return }
         var next = configuration
         edit(&next)
         guard next != configuration else { return }
         do {
-            try ConfigurationFile.save(next, to: configurationURL)
+            self.savedSnapshot = try ConfigurationFile.save(next, to: configurationURL, replacing: savedSnapshot)
+        } catch ConfigurationError.changedOnDisk {
+            cancelSwitching()
+            configuration.paused = true
+            configurationError = "配置文件已在其他位置更改，已暂停并保留磁盘文件。请重新读取。"
+            onStatusChange?()
+            return
         } catch {
             message = "配置保存失败。\(error.localizedDescription)"
             return

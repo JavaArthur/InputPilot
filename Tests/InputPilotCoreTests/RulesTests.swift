@@ -189,7 +189,7 @@ final class RulesTests {
         expect(state.isManualChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 0.76))
         config.rules = [AppRule(id: "a", name: "A", policy: .fixed, inputSourceID: "en")]
         let fixed = try require(state.activate(pid: 1, bundleID: "a", configuration: config, now: 1))
-        expectEqual(fixed.verifyAt, 1.5)
+        expectEqual(fixed.verifyAt, 1.7)
     }
 
     func testKeepCurrentStillAllowsLearningAfterActivation() {
@@ -215,6 +215,56 @@ final class RulesTests {
         try expectEqual(try Data(contentsOf: url), broken)
     }
 
+    func testSnapshotTracksSuccessiveSavesAndExternalChanges() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let missing = try ConfigurationFile.read(url)
+        var config = missing.configuration
+        config.remember("zh", for: app)
+        let first = try ConfigurationFile.save(config, to: url, replacing: missing)
+        expectEqual(first.configuration, config)
+        config.paused = true
+        let second = try ConfigurationFile.save(config, to: url, replacing: first)
+        try expectEqual(try ConfigurationFile.load(url), config)
+
+        func expectConflict(_ snapshot: ConfigurationFile.Snapshot) throws {
+            do {
+                try ConfigurationFile.save(Configuration(), to: url, replacing: snapshot)
+                expect(false)
+            } catch ConfigurationError.changedOnDisk {}
+        }
+
+        let saved = try Data(contentsOf: url)
+        try expectConflict(missing)
+        try expectConflict(first)
+        try expectEqual(try Data(contentsOf: url), saved)
+        for external in [try JSONEncoder().encode(first.configuration), saved + Data([0x0A]), Data()] {
+            try external.write(to: url)
+            try expectConflict(second)
+            try expectEqual(try Data(contentsOf: url), external)
+        }
+        try FileManager.default.removeItem(at: url)
+        try expectConflict(second)
+        expectFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
+    func testSnapshotPreservesReadErrors() throws {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: url) }
+        let missing = try ConfigurationFile.read(url)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)
+        do {
+            try ConfigurationFile.save(Configuration(), to: url, replacing: missing)
+            expect(false)
+        } catch is CocoaError {}
+    }
+
+    func testEmptyAppIDCannotBeRemembered() {
+        var config = Configuration()
+        config.remember("zh", for: AppRule(id: "", name: "A"))
+        expectEqual(config, Configuration())
+    }
+
     func testLegacyRememberEntriesRemainExplicit() throws {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: url) }
@@ -224,14 +274,15 @@ final class RulesTests {
              "remembered":{"a":"zh"}}
             """.utf8)
         try legacy.write(to: url)
-        let config = try ConfigurationFile.load(url)
+        let original = try ConfigurationFile.read(url)
+        let config = original.configuration
         expectEqual(config.schemaVersion, Configuration.currentVersion)
         expectEqual(config.rules, [app])
         expectFalse(config.rememberUnconfigured)
         expectEqual(config.target(for: "a"), "zh")
         expectEqual(config.target(for: "b"), "en")
         try expectEqual(try Data(contentsOf: url), legacy)
-        try ConfigurationFile.save(config, to: url)
+        try ConfigurationFile.save(config, to: url, replacing: original)
         let saved = try JSONDecoder().decode(Configuration.self, from: Data(contentsOf: url))
         expectEqual(saved, config)
     }
@@ -244,6 +295,9 @@ final class RulesTests {
                       [AppRule(id: "a", name: "A", policy: .fixed, inputSourceID: "")]] {
             var config = Configuration()
             config.rules = rules
+            try ConfigurationFile.save(Configuration(), to: url)
+            expectThrows(try ConfigurationFile.save(config, to: url))
+            try expectEqual(try ConfigurationFile.load(url), Configuration())
             let data = try JSONEncoder().encode(config)
             try data.write(to: url)
             expectThrows(try ConfigurationFile.load(url))

@@ -42,6 +42,9 @@ let checks: [(String, () throws -> Void)] = [
     ("late-correction", suite.testLateCorrectionDoesNotExtendTheVerificationDeadline),
     ("keep-current", suite.testKeepCurrentStillAllowsLearningAfterActivation),
     ("persistence-corruption", suite.testConfigurationRoundTripAndCorruptionPreserved),
+    ("snapshot-conflicts", suite.testSnapshotTracksSuccessiveSavesAndExternalChanges),
+    ("snapshot-read-errors", suite.testSnapshotPreservesReadErrors),
+    ("empty-app-id", suite.testEmptyAppIDCannotBeRemembered),
     ("legacy-schema", suite.testLegacyRememberEntriesRemainExplicit),
     ("invalid-rules", suite.testInvalidRulesAreNotSilentlyOverwritten),
     ("future-schema", suite.testFutureSchemaIsNotSilentlyOverwritten)

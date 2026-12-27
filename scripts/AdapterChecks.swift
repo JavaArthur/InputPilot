@@ -95,7 +95,7 @@ struct AdapterChecks {
             defer { model.onStatusChange = nil }
             guard catalog.select(other) == noErr else { throw CheckFailure("Could not request drift") }
             let immediate = InputSources.currentID() == other
-            settle()
+            settle(0.9)
             print("Intermediate source \(other) observed directly=\(immediate), menu=\(observed)")
             guard immediate || observed else { throw CheckFailure("Intermediate source never observed") }
         }
@@ -105,7 +105,7 @@ struct AdapterChecks {
         try check("fixed rule ignores temporary changes", model.configuration.remembered[a] == nil)
         let fileID = try fm.attributesOfItem(atPath: file.path)[.systemFileNumber] as? NSNumber
         model.setSelection(original, for: a)
-        settle()
+        settle(0.8)
         try check("repeat preset reapplied", InputSources.currentID() == original)
         try check("unchanged preset avoids rewrite", try fm.attributesOfItem(atPath: file.path)[.systemFileNumber] as? NSNumber == fileID)
         try select(other)
@@ -143,19 +143,53 @@ struct AdapterChecks {
         workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
         settle()
         try check("sleep cancels request", InputSources.currentID() == other)
+        focus(apps[0])
+        try check("activation while sleeping stays suspended", InputSources.currentID() == other)
+        workspace.post(name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
         workspace.post(name: NSWorkspace.didWakeNotification, object: nil)
         settle()
+        try check("wake waits for inactive session", InputSources.currentID() == other)
+        workspace.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        settle()
         try check("wake reapplies target", InputSources.currentID() == original)
+        workspace.post(name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+        focus(apps[1])
+        try check("inactive session ignores activation", InputSources.currentID() == original)
+        try select(other)
+        try select(original)
+        try check("inactive session did not learn", try ConfigurationFile.load(file).remembered[b] == other)
+        workspace.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
+        settle()
+        try check("returning to session restores memory", InputSources.currentID() == other)
         model.stop()
-        model = AppModel(configurationURL: file, frontmost: { active })
+        try select(original)
+        // Simulate the previous source becoming disabled before its catalog notification.
+        var disabled: String?
+        model = AppModel(configurationURL: file, frontmost: { active }, isSourceEnabled: {
+            $0 != disabled && InputSources.isEnabled($0)
+        })
         model.start()
         focus(apps[1])
         try check("restart restores memory", InputSources.currentID() == other)
+        disabled = other
+        var observedFallback = false
+        model.onStatusChange = { [weak model] in
+            if model?.currentSourceID == original { observedFallback = true }
+        }
+        guard catalog.select(original) == noErr else { throw CheckFailure("Could not select fallback") }
+        settle()
+        model.onStatusChange = nil
+        try check("system selected fallback", observedFallback)
+        try check("disabled source fallback not learned", try ConfigurationFile.load(file).remembered[b] == other)
+        disabled = nil
         model.forget(b)
         settle()
         try check("clear memory only", InputSources.currentID() == original && model.configuration.remembered[b] == nil && model.rules.count == 3)
         let corrupt = Data("invalid".utf8)
         try corrupt.write(to: file)
+        model.setPaused(true)
+        try check("damage during use blocks a stale save",
+                  try Data(contentsOf: file) == corrupt && model.configuration.paused && model.configurationError != nil)
         model.reloadConfiguration()
         model.setPaused(false)
         try check("read-only mode preserves damaged file", try Data(contentsOf: file) == corrupt && model.configuration.paused && model.configurationError != nil)
@@ -172,6 +206,14 @@ struct AdapterChecks {
         try check("batch preserves existing rules", try model.message != nil && ConfigurationFile.load(file) == batch)
         model.addApps(urls: [thirdURL, directory], selection: other)
         try check("invalid batch saves no partial changes", try model.configuration == batch && ConfigurationFile.load(file) == batch)
+        var restored = batch
+        restored.rememberUnconfigured = false
+        try ConfigurationFile.save(restored, to: file)
+        model.removeApp(a)
+        try check("restored backup survives a stale edit",
+                  try ConfigurationFile.load(file) == restored && model.configurationError != nil && model.configuration.paused)
+        model.reloadConfiguration()
+        try check("reload reads restored backup", model.configuration == restored && model.configurationError == nil)
         try fm.removeItem(at: file)
         try fm.createDirectory(at: file, withIntermediateDirectories: false)
         let previousMessage = model.message

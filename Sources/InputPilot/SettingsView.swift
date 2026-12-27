@@ -77,7 +77,7 @@ struct SettingsView: View {
                 }
                 if readOnly {
                     emptyState(icon: "doc.badge.ellipsis", title: "配置未载入",
-                               detail: "修复文件后，点“重新读取”即可恢复。") {
+                               detail: "请确认磁盘上的配置文件，再点“重新读取”。") {
                         Button("在访达中显示") {
                             NSWorkspace.shared.activateFileViewerSelecting([model.configurationURL])
                         }

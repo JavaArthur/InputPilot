@@ -23,12 +23,14 @@ public struct SwitchState {
         activeBundleID = bundleID
         pending = nil
         suppressMemoryUntil = now + 0.35
-        guard !configuration.paused, let pid, let bundleID,
-              let target = configuration.target(for: bundleID, available: available) else { return nil }
-        // Delayed document restores also affect remembered and default targets. Keep
-        // learning suspended until the last read so a restore never becomes a preset.
+        guard !configuration.paused, let pid, let bundleID, !bundleID.isEmpty else { return nil }
+        let rule = configuration.rules.first { $0.id == bundleID }
+        guard let target = configuration.target(for: bundleID, rule: rule, available: available) else { return nil }
+        // A slow input method finished restoring a document at 580 ms on Intel.
+        // Only fixed rules get the longer check. Keep the learning window unchanged.
+        let verificationDelay = rule?.policy == .fixed ? 0.7 : 0.5
         let request = SwitchRequest(generation: generation, pid: pid, sourceID: target,
-                                    verifyAt: now + 0.5, retriesLeft: 3)
+                                    verifyAt: now + verificationDelay, retriesLeft: 3)
         pending = request
         return request
     }
