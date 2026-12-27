@@ -192,6 +192,25 @@ final class RulesTests {
         expectEqual(fixed.verifyAt, 1.7)
     }
 
+    func testDelayedVerificationYieldsOnlyToPostDeadlineGestures() throws {
+        var config = Configuration()
+        config.rules = [AppRule(id: "a", name: "A", policy: .fixed, inputSourceID: "en")]
+        var state = SwitchState()
+        let request = try require(state.activate(pid: 1, bundleID: "a", configuration: config, now: 0))
+        func change(_ now: TimeInterval, age: TimeInterval) -> SwitchState.SourceChange {
+            state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: now, interactionAge: age)
+        }
+        expectEqual(change(0.8, age: 0.02), .ignore)
+        state.awaitVerification(request, lastSelection: 0.61)
+        expectEqual(change(0.83, age: 0.02), .ignore)
+        expectEqual(change(0.91, age: 0.20), .ignore)
+        expectEqual(change(0.91, age: .infinity), .ignore)
+        expect(state.isCurrent(request, frontmostPID: 1))
+        expectEqual(change(0.91, age: 0.02), .manual)
+        expectFalse(state.isCurrent(request, frontmostPID: 1))
+        expectNil(state.retry(request))
+    }
+
     func testKeepCurrentStillAllowsLearningAfterActivation() {
         var state = SwitchState()
         expectNil(state.activate(pid: 1, bundleID: "a", configuration: Configuration(), now: 0))

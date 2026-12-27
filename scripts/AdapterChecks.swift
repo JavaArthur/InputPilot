@@ -119,6 +119,14 @@ struct AdapterChecks {
         try check("repeat preset reapplied", InputSources.currentID() == original)
         try check("unchanged preset avoids rewrite", try fm.attributesOfItem(atPath: file.path)[.systemFileNumber] as? NSNumber == fileID)
         try select(other)
+        // Hold this test process's main thread across the 700 ms final check.
+        // Simulate a user gesture after its deadline, before that check resumes.
+        focus(apps[0], wait: 0.45)
+        guard InputSources.currentID() == original else { throw CheckFailure("Preset not applied before stall") }
+        Thread.sleep(forTimeInterval: 0.45)
+        try select(other)
+        try check("overdue verification preserves a manual override",
+                  model.currentSourceID == other && model.configuration.remembered[a] == nil)
         focus(apps[1])
         try check("global fallback never learned", InputSources.currentID() == original && model.configuration.remembered[b] == nil)
         try simulateDocumentRestore(in: apps[1], from: original, to: other)
