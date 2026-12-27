@@ -212,10 +212,14 @@ final class RulesTests {
             guard case .restore(let correction) = action else { expect(false); return }
             expectEqual(correction.sourceID, "en")
             expect(state.isCurrent(correction, frontmostPID: 1))
-            expectNil(state.retry(correction))
-            state.finish(correction, lastSelection: time)
+            let retry = try require(state.retry(correction))
+            expectFalse(state.isCurrent(correction, frontmostPID: 1))
+            expectEqual(retry.sourceID, correction.sourceID)
+            expectEqual(retry.verifyAt, correction.verifyAt)
+            expectNil(state.retry(retry))
+            state.finish(retry, lastSelection: time + 0.2)
             expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1,
-                                           now: time + 0.3, interactionAge: .infinity), .ignore)
+                                           now: time + 0.5, interactionAge: .infinity), .ignore)
             expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1,
                                            now: 2.5, interactionAge: .infinity), .manual)
         }

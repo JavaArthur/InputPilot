@@ -90,12 +90,12 @@ public struct SwitchState {
             lateTarget = nil
             return .manual
         }
-        // Correct a silent departure from the observed target once. Reuse the
-        // activation generation and deadline so two switchers cannot loop.
+        // One correction per activation. The normal readback can retry once
+        // if TIS accepted the request but the source still does not match.
         guard previousID == target, !restored else { return .ignore }
         restored = true
         let correction = SwitchRequest(generation: generation, pid: frontmostPID, sourceID: target,
-                                       verifyAt: now, retriesLeft: 0)
+                                       verifyAt: now, retriesLeft: 1)
         pending = correction
         return .restore(correction)
     }

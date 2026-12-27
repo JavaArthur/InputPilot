@@ -162,6 +162,12 @@ final class AppModel: NSObject, ObservableObject {
         guard let request = state.activate(pid: eligible ? app?.processIdentifier : nil,
                                            bundleID: eligible ? app?.bundleIdentifier : nil,
                                            configuration: configuration, available: catalog.ids, now: now) else { return }
+        scheduleSwitch(request)
+    }
+
+    private func scheduleSwitch(_ request: SwitchRequest) {
+        // Let the application finish its own TIS selection before reading back
+        // and correcting it. The frontmost PID and generation are checked again.
         switchTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
             await self?.performSwitch(request)
@@ -226,7 +232,7 @@ final class AppModel: NSObject, ObservableObject {
             return
         }
         if case .restore(let request) = change {
-            switchTask = Task { [weak self] in await self?.performSwitch(request) }
+            scheduleSwitch(request)
             return
         }
         persist(reapply: false) {

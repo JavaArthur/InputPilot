@@ -204,7 +204,17 @@ func run() throws {
         let seenInWindow = fm.fileExists(atPath: marker.path) && (try? Data(contentsOf: marker)) == Data(chinese.utf8)
         print("Source drift at \(Int((requested - start) * 1000)) ms, TIS call \(Int(elapsed * 1000)) ms, observed by caller=\(seenInCaller), window=\(seenInWindow)")
         guard seenInCaller || seenInWindow else { throw failure("Did not observe the intermediate Chinese source") }
-        try check(name, app, current() == english)
+        let restored = current() == english
+        try check(name, app, restored)
+        if !restored {
+            // Keep the 800 ms assertion. Collect later observations only on failure.
+            for offset in [1.2, 2.0] {
+                let remaining = requested + elapsed + offset - ProcessInfo.processInfo.systemUptime
+                if remaining > 0 { wait(remaining) }
+                let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier ?? -1
+                print("After \(offset)s PID=\(pid), source=\(current() ?? "unknown"), D memory=\(try remembered("D") ?? "none")")
+            }
+        }
     }
     try checkDocumentRestore(in: a, after: 0.06, name: "late source drift corrected")
     try checkDocumentRestore(in: d, after: 0.20, name: "default restored after document drift")
@@ -215,6 +225,11 @@ func run() throws {
     try focus(a)
     try checkDocumentRestore(in: d, after: 1.944, fromRequest: true, name: "slow default restore corrected")
     try check("slow restore did not create memory", d, try remembered("D") == nil)
+    for round in 1...2 {
+        try focus(a)
+        try checkDocumentRestore(in: d, after: 0.90, name: "repeated default restore \(round)")
+        try check("repeated restore kept memory empty \(round)", d, try remembered("D") == nil)
+    }
     try checkDocumentRestore(in: a, after: 0.58, fromRequest: true, name: "slow fixed rule restore corrected")
     // Programmatic selections do not include a physical gesture. Test them
     // outside the quiet-restore window. AdapterChecks covers earlier gestures.
