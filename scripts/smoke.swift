@@ -32,14 +32,17 @@ func current() -> String? {
 func wait(_ seconds: Double) {
     RunLoop.current.run(until: Date().addingTimeInterval(seconds))
 }
-func select(_ id: String, settle: Double = 0.8) throws {
-    let start = ProcessInfo.processInfo.systemUptime
+func requestSource(_ id: String) throws {
     let filter = [kTISPropertyInputSourceID!: id] as CFDictionary
     guard let list = TISCreateInputSourceList(filter, false)?.takeRetainedValue() as? [TISInputSource],
           let input = list.first, TISSelectInputSource(input) == noErr else {
         throw failure("Cannot select \(id)")
     }
-    wait(settle)
+}
+func select(_ id: String) throws {
+    let start = ProcessInfo.processInfo.systemUptime
+    try requestSource(id)
+    wait(0.8)
     guard current() == id else {
         let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
         throw failure("Expected \(id), got \(current() ?? "unknown") after \(elapsed) ms")
@@ -159,6 +162,7 @@ func run() throws {
                   ["id": prefix + "B", "name": "Test B", "policy": "fixed", "inputSourceID": chinese],
                   ["id": prefix + "C", "name": "Test C", "policy": "remember"]],
         "remembered": [prefix + "C": chinese]])
+    let marker = fixtures.appendingPathComponent("observed-source")
     for name in ["A", "B", "C", "D"] {
         let bundle = fixtures.appendingPathComponent("Fixture\(name).app")
         let macOS = bundle.appendingPathComponent("Contents/MacOS")
@@ -168,7 +172,8 @@ func run() throws {
                      "CFBundleName": "InputPilot Test \(name)", "CFBundlePackageType": "APPL"]
         try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
             .write(to: bundle.appendingPathComponent("Contents/Info.plist"))
-        running.append(try open(bundle, id: prefix + name))
+        let arguments = name == "A" ? ["--observe-source", chinese, marker.path] : []
+        running.append(try open(bundle, id: prefix + name, arguments: arguments))
     }
     let (a, b, c, d) = (running[0], running[1], running[2], running[3])
     try focus(a)
@@ -183,21 +188,24 @@ func run() throws {
     try check("automatic switch did not write memory", d, try remembered("D") == nil)
 
     // Both D and A start on ABC. Simulate a document restoring a different input after activation.
-    let firstActivation = ProcessInfo.processInfo.systemUptime
-    try focus(a, settle: 0.06)
-    print("First drift at \(Int((ProcessInfo.processInfo.systemUptime - firstActivation) * 1000)) ms after activation request")
-    guard current() == english else { throw failure("A did not initially match its preset") }
-    try select(chinese, settle: 0.01)
-    wait(0.8)
-    try check("late source drift corrected", a, current() == english)
+    func checkDocumentRestore(after delay: Double, name: String) throws {
+        let start = ProcessInfo.processInfo.systemUptime
+        try focus(a, settle: delay)
+        guard current() == english else { throw failure("A did not initially match its preset") }
+        if fm.fileExists(atPath: marker.path) { try fm.removeItem(at: marker) }
+        let requested = ProcessInfo.processInfo.systemUptime
+        try requestSource(chinese)
+        let elapsed = ProcessInfo.processInfo.systemUptime - requested
+        let seenInCaller = current() == chinese
+        wait(0.8)
+        let seenInWindow = fm.fileExists(atPath: marker.path) && (try? Data(contentsOf: marker)) == Data(chinese.utf8)
+        print("Source drift at \(Int((requested - start) * 1000)) ms, TIS call \(Int(elapsed * 1000)) ms, observed by caller=\(seenInCaller), window=\(seenInWindow)")
+        guard seenInCaller || seenInWindow else { throw failure("Did not observe the intermediate Chinese source") }
+        try check(name, a, current() == english)
+    }
+    try checkDocumentRestore(after: 0.06, name: "late source drift corrected")
     try focus(d)
-    let secondActivation = ProcessInfo.processInfo.systemUptime
-    try focus(a, settle: 0.20)
-    print("Second drift at \(Int((ProcessInfo.processInfo.systemUptime - secondActivation) * 1000)) ms after activation request")
-    guard current() == english else { throw failure("A lost its preset before document restore") }
-    try select(chinese, settle: 0.01)
-    wait(0.8)
-    try check("document restore after 200 ms corrected", a, current() == english)
+    try checkDocumentRestore(after: 0.20, name: "document restore after 200 ms corrected")
     try select(chinese)
     try check("manual override after stabilization preserved", a, current() == chinese)
     try focus(c)
