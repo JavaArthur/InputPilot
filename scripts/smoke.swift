@@ -179,17 +179,23 @@ func run() throws {
     try check("automatic switch did not write memory", d, try remembered("D") == nil)
 
     // Both D and A start on ABC. Simulate a document restoring a different input after activation.
+    let firstActivation = ProcessInfo.processInfo.systemUptime
     try focus(a, settle: 0.06)
+    print("First drift at \(Int((ProcessInfo.processInfo.systemUptime - firstActivation) * 1000)) ms after activation request")
     guard current() == english else { throw failure("A did not initially match its preset") }
     try select(chinese, settle: 0.01)
     wait(0.8)
     try check("late source drift corrected", a, current() == english)
     try focus(d)
+    let secondActivation = ProcessInfo.processInfo.systemUptime
     try focus(a, settle: 0.20)
+    print("Second drift at \(Int((ProcessInfo.processInfo.systemUptime - secondActivation) * 1000)) ms after activation request")
     guard current() == english else { throw failure("A lost its preset before document restore") }
     try select(chinese, settle: 0.01)
     wait(0.8)
     try check("document restore after 200 ms corrected", a, current() == english)
+    try select(chinese)
+    try check("manual override after stabilization preserved", a, current() == chinese)
     try focus(c)
     try check("C restores previous source", c, current() == chinese)
     try select(english)

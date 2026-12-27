@@ -7,9 +7,9 @@ import InputPilotCore
 // The settings picker and status menu must use the same values and labels.
 extension AppRule {
     static let policyOptions: [(key: String, name: String, policy: AppPolicy)] = [
-        ("@automatic", "跟随未预设应用设置", .automatic),
-        ("@remember", "记住上次输入法", .remember),
-        ("@default", "使用全局默认", .globalDefault)
+        ("@automatic", "跟随通用设置", .automatic),
+        ("@remember", "记住上次", .remember),
+        ("@default", "使用默认输入法", .globalDefault)
     ]
 
     var selection: String {
@@ -48,6 +48,7 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     private var currentSource: InputSource? { sources.first { $0.id == currentSourceID } }
+    var availableIDs: Set<String> { catalog.ids }
     var currentSourceName: String { currentSource?.name ?? "未知输入法" }
     var menuTitle: String { configuration.paused ? "Ⅱ" : (currentSource?.shortName ?? "键") }
     var rules: [AppRule] {
@@ -135,20 +136,27 @@ final class AppModel: NSObject, ObservableObject {
                                            bundleID: eligible ? app?.bundleIdentifier : nil,
                                            configuration: configuration, available: catalog.ids, now: now) else { return }
         switchTask = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
             await self?.performSwitch(request)
         }
     }
 
     private func performSwitch(_ first: SwitchRequest) async {
         var request = first
-        defer { state.finish(request, now: now) }
+        var lastSelection: TimeInterval?
+        defer { state.finish(request, lastSelection: lastSelection) }
         var lastStatus: OSStatus?
         while !Task.isCancelled, state.isCurrent(request, frontmostPID: frontmost()?.processIdentifier) {
             // Even an initially matching source can change while the new app restores its document.
             let current = InputSources.currentID()
             updateCurrentSource(current)
-            if current == request.sourceID { return }
+            if current == request.sourceID {
+                // One final read at the activation deadline catches late document restores.
+                let remaining = request.verifyAt - now
+                guard remaining > 0 else { return }
+                do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
+                continue
+            }
             guard catalog.ids.contains(request.sourceID) else {
                 switchError = "预设输入法已不可用，请重新选择。"
                 return
@@ -162,6 +170,7 @@ final class AppModel: NSObject, ObservableObject {
                 }
                 request = retry
             }
+            lastSelection = now
             lastStatus = catalog.select(request.sourceID)
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
         }
@@ -237,36 +246,47 @@ final class AppModel: NSObject, ObservableObject {
             activateFrontmost()
             return
         }
+        guard apply(selection, to: &rule) else { return }
         persist { config in
-            if let option = AppRule.policyOptions.first(where: { $0.key == selection }) {
-                rule.policy = option.policy
-                rule.inputSourceID = nil
-            } else {
-                guard catalog.ids.contains(selection) else { return }
-                rule.policy = .fixed
-                rule.inputSourceID = selection
-            }
             if let index { config.rules[index] = rule }
             else { config.rules.append(rule) }
         }
     }
 
-    func addApps(urls: [URL]) {
-        var invalid = false
-        persist(reapply: false) { config in
-            var existing = Set(config.rules.map(\.id))
-            for url in urls {
-                guard let id = Bundle(url: url)?.bundleIdentifier, !id.isEmpty, id != ownID else {
-                    invalid = true
-                    continue
-                }
-                guard existing.insert(id).inserted else { continue }
-                let name = FileManager.default.displayName(atPath: url.path)
-                config.rules.append(AppRule(id: id, name: name.hasSuffix(".app") ? String(name.dropLast(4)) : name,
-                                            path: url.path, policy: config.rememberUnconfigured ? .remember : .globalDefault))
+    private func apply(_ selection: String, to rule: inout AppRule) -> Bool {
+        if let option = AppRule.policyOptions.first(where: { $0.key == selection }) {
+            rule.policy = option.policy
+            rule.inputSourceID = nil
+        } else {
+            guard catalog.ids.contains(selection) else {
+                message = "输入法已停用，请选择其他输入法。"
+                return false
             }
+            rule.policy = .fixed
+            rule.inputSourceID = selection
         }
-        if invalid && message == nil { message = "已跳过 InputPilot 或无效的应用程序。" }
+        return true
+    }
+
+    func addApps(urls: [URL], selection: String) {
+        var existing = Set(configuration.rules.map(\.id))
+        var additions = [AppRule]()
+        for url in urls {
+            guard let id = Bundle(url: url)?.bundleIdentifier, !id.isEmpty, id != ownID else {
+                message = "请选择 InputPilot 以外的有效应用。"
+                return
+            }
+            guard existing.insert(id).inserted else { continue }
+            let name = FileManager.default.displayName(atPath: url.path)
+            var rule = AppRule(id: id, name: name.hasSuffix(".app") ? String(name.dropLast(4)) : name, path: url.path)
+            guard apply(selection, to: &rule) else { return }
+            additions.append(rule)
+        }
+        guard !additions.isEmpty else {
+            message = "所选应用已有规则，可在“全部应用”中修改。"
+            return
+        }
+        persist(reapply: false) { $0.rules.append(contentsOf: additions) }
     }
 
     func removeApp(_ id: String) {
