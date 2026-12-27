@@ -202,10 +202,11 @@ final class RulesTests {
     func testQuietRestoreCorrectsOnceAndExpires() throws {
         var config = Configuration()
         config.defaultSourceID = "en"
-        for time in [0.761, 1.944] {
+        // At 700 ms the last selection's 250 ms memory cooldown still applies.
+        for time in [0.700, 0.761, 1.944] {
             var state = SwitchState()
             let request = try require(state.activate(pid: 1, bundleID: "a", configuration: config, now: 0))
-            state.finish(request, lastSelection: nil)
+            state.finish(request, lastSelection: 0.5)
             let action = state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1,
                                             now: time, interactionAge: .infinity)
             guard case .restore(let correction) = action else { expect(false); return }

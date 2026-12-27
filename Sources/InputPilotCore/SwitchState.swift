@@ -81,11 +81,12 @@ public struct SwitchState {
               bundleID == activeBundleID, frontmostPID == activePID else { return .ignore }
         // A successful but slow selection can be delivered after the last retry.
         if sourceID == lateTarget { return .confirmed }
-        guard now >= suppressMemoryUntil else { return .ignore }
 
         // TIS does not say who selected a source. A recent key or click lets
         // the user override immediately once normal verification is complete.
         guard let target = lateTarget, now < restoreUntil, interactionAge() > 0.35 else {
+            // The post-selection cooldown blocks learning, not silent correction.
+            guard now >= suppressMemoryUntil else { return .ignore }
             lateTarget = nil
             return .manual
         }
