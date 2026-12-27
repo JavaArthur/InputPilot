@@ -162,6 +162,12 @@ final class AppModel: NSObject, ObservableObject {
         guard let request = state.activate(pid: eligible ? app?.processIdentifier : nil,
                                            bundleID: eligible ? app?.bundleIdentifier : nil,
                                            configuration: configuration, available: catalog.ids, now: now) else { return }
+        scheduleSwitch(request)
+    }
+
+    private func scheduleSwitch(_ request: SwitchRequest) {
+        // Let the application finish its own TIS selection before reading back
+        // and correcting it. The frontmost PID and generation are checked again.
         switchTask = Task { [weak self] in
             do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
             await self?.performSwitch(request)
@@ -176,11 +182,18 @@ final class AppModel: NSObject, ObservableObject {
         while !Task.isCancelled, state.isCurrent(request, frontmostPID: frontmost()?.processIdentifier) {
             // Even an initially matching source can change while the new app restores its document.
             let current = InputSources.currentID()
-            updateCurrentSource(current)
+            if let current, currentSourceID == request.sourceID, current != request.sourceID {
+                // The verification read can see a manual change before TIS delivers its notification.
+                observeSource(current)
+                guard state.isCurrent(request, frontmostPID: frontmost()?.processIdentifier) else { return }
+            } else {
+                updateCurrentSource(current)
+            }
             if current == request.sourceID {
                 // One final read at the activation deadline catches late document restores.
                 let remaining = request.verifyAt - now
                 guard remaining > 0 else { return }
+                state.awaitVerification(request, lastSelection: lastSelection)
                 do { try await Task.sleep(for: .seconds(remaining)) } catch { return }
                 continue
             }
@@ -205,8 +218,12 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     @objc private func sourceChanged(_ notification: Notification) {
+        if let sourceID = InputSources.currentID() { observeSource(sourceID) }
+    }
+
+    private func observeSource(_ sourceID: String) {
         let previousID = currentSourceID
-        guard let sourceID = InputSources.currentID(), previousID != sourceID else { return }
+        guard previousID != sourceID else { return }
         if !catalog.ids.contains(sourceID) { refreshSources() }
         updateCurrentSource(sourceID)
         guard !sleeping, !inactiveSession, !configuration.paused, let previousID, catalog.ids.contains(sourceID),
@@ -226,7 +243,7 @@ final class AppModel: NSObject, ObservableObject {
             return
         }
         if case .restore(let request) = change {
-            switchTask = Task { [weak self] in await self?.performSwitch(request) }
+            scheduleSwitch(request)
             return
         }
         persist(reapply: false) {

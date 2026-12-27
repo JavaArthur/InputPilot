@@ -16,6 +16,7 @@ public struct SwitchState {
         case restore(SwitchRequest)
     }
 
+    private static let selectionCooldown: TimeInterval = 0.25
     private var generation = 0
     private var activePID: Int32?
     private var activeBundleID: String?
@@ -23,6 +24,7 @@ public struct SwitchState {
     private var lateTarget: String?
     private var restoreUntil: TimeInterval = 0
     private var restored = false
+    private var overrideAfter: TimeInterval?
     public private(set) var pending: SwitchRequest?
     public init() {}
 
@@ -32,6 +34,7 @@ public struct SwitchState {
         activePID = pid
         activeBundleID = bundleID
         pending = nil
+        overrideAfter = nil
         lateTarget = nil
         restored = false
         suppressMemoryUntil = now + 0.35
@@ -57,12 +60,18 @@ public struct SwitchState {
         pending == request && frontmostPID == request.pid
     }
 
+    public mutating func awaitVerification(_ request: SwitchRequest, lastSelection: TimeInterval?) {
+        guard pending == request else { return }
+        overrideAfter = max(request.verifyAt, lastSelection.map { $0 + Self.selectionCooldown } ?? 0)
+    }
+
     public mutating func finish(_ request: SwitchRequest, lastSelection: TimeInterval?) {
         guard pending == request else { return }
         pending = nil
+        overrideAfter = nil
         // Verification alone must not prolong suppression of genuine user changes.
         if let lastSelection {
-            suppressMemoryUntil = max(suppressMemoryUntil, lastSelection + 0.25)
+            suppressMemoryUntil = max(suppressMemoryUntil, lastSelection + Self.selectionCooldown)
         }
     }
 
@@ -70,6 +79,7 @@ public struct SwitchState {
         guard pending == request, request.retriesLeft > 0 else { return nil }
         var next = request
         next.retriesLeft -= 1
+        overrideAfter = nil
         pending = next
         return next
     }
@@ -77,8 +87,18 @@ public struct SwitchState {
     public mutating func sourceChange(from previousID: String?, to sourceID: String, bundleID: String,
                                       frontmostPID: Int32, now: TimeInterval,
                                       interactionAge: @autoclosure () -> TimeInterval) -> SourceChange {
-        guard let previousID, previousID != sourceID, pending == nil,
+        guard let previousID, previousID != sourceID,
               bundleID == activeBundleID, frontmostPID == activePID else { return .ignore }
+        if let pending {
+            // A busy main actor can resume the final check after its deadline.
+            // Only yield to a gesture after a confirmed match and its cooldown.
+            guard let deadline = overrideAfter, now > deadline, previousID == pending.sourceID,
+                  interactionAge() <= min(0.35, now - deadline) else { return .ignore }
+            self.pending = nil
+            overrideAfter = nil
+            lateTarget = nil
+            return .manual
+        }
         // A successful but slow selection can be delivered after the last retry.
         if sourceID == lateTarget { return .confirmed }
 
@@ -90,12 +110,12 @@ public struct SwitchState {
             lateTarget = nil
             return .manual
         }
-        // Correct a silent departure from the observed target once. Reuse the
-        // activation generation and deadline so two switchers cannot loop.
+        // One correction per activation. The normal readback can retry once
+        // if TIS accepted the request but the source still does not match.
         guard previousID == target, !restored else { return .ignore }
         restored = true
         let correction = SwitchRequest(generation: generation, pid: frontmostPID, sourceID: target,
-                                       verifyAt: now, retriesLeft: 0)
+                                       verifyAt: now, retriesLeft: 1)
         pending = correction
         return .restore(correction)
     }

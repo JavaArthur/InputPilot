@@ -43,6 +43,7 @@ let checks: [(String, () throws -> Void)] = [
     ("quiet-late-restore", suite.testQuietRestoreCorrectsOnceAndExpires),
     ("late-confirmation-and-override", suite.testLateTargetConfirmedAndManualOverridePreserved),
     ("cancel-late-restore", suite.testSwitchingAppsCancelsLateRestore),
+    ("delayed-verification-override", suite.testDelayedVerificationYieldsOnlyToPostDeadlineGestures),
     ("keep-current", suite.testKeepCurrentStillAllowsLearningAfterActivation),
     ("persistence-corruption", suite.testConfigurationRoundTripAndCorruptionPreserved),
     ("snapshot-conflicts", suite.testSnapshotTracksSuccessiveSavesAndExternalChanges),
