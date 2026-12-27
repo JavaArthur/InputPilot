@@ -4,6 +4,12 @@ import Combine
 import ServiceManagement
 import InputPilotCore
 
+// Query elapsed time only on a candidate late change. No event tap or key data.
+private func lastInteractionAge() -> TimeInterval {
+    let events: [CGEventType] = [.keyDown, .flagsChanged, .leftMouseDown, .leftMouseUp]
+    return events.map { CGEventSource.secondsSinceLastEventType(.combinedSessionState, eventType: $0) }.min() ?? .infinity
+}
+
 // The settings picker and status menu must use the same values and labels.
 extension AppRule {
     static let policyOptions: [(key: String, name: String, policy: AppPolicy)] = [
@@ -30,6 +36,7 @@ final class AppModel: NSObject, ObservableObject {
     let configurationURL: URL
     private let frontmost: () -> NSRunningApplication?
     private let isSourceEnabled: (String) -> Bool
+    private let recentInteractionAge: () -> TimeInterval
     private var savedSnapshot: ConfigurationFile.Snapshot?
     private var sleeping = false
     private var inactiveSession = false
@@ -42,9 +49,11 @@ final class AppModel: NSObject, ObservableObject {
 
     init(configurationURL: URL? = nil,
          frontmost: @escaping () -> NSRunningApplication? = { NSWorkspace.shared.frontmostApplication },
-         isSourceEnabled: @escaping (String) -> Bool = InputSources.isEnabled) {
+         isSourceEnabled: @escaping (String) -> Bool = InputSources.isEnabled,
+         recentInteractionAge: @escaping () -> TimeInterval = lastInteractionAge) {
         self.frontmost = frontmost
         self.isSourceEnabled = isSourceEnabled
+        self.recentInteractionAge = recentInteractionAge
         self.configurationURL = configurationURL ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("InputPilot/config.json")
         super.init()
@@ -201,13 +210,23 @@ final class AppModel: NSObject, ObservableObject {
         if !catalog.ids.contains(sourceID) { refreshSources() }
         updateCurrentSource(sourceID)
         guard !sleeping, !inactiveSession, !configuration.paused, let previousID, catalog.ids.contains(sourceID),
-              let app = frontmost(), let bundleID = app.bundleIdentifier, !bundleID.isEmpty,
-              state.isManualChange(from: previousID, to: sourceID, bundleID: bundleID,
-                                   frontmostPID: app.processIdentifier, now: now) else { return }
+              let app = frontmost(), let bundleID = app.bundleIdentifier, !bundleID.isEmpty else { return }
+        let change = state.sourceChange(from: previousID, to: sourceID, bundleID: bundleID,
+                                        frontmostPID: app.processIdentifier, now: now,
+                                        interactionAge: recentInteractionAge())
+        if change == .ignore { return }
+        if change == .confirmed {
+            if switchError != nil { switchError = nil }
+            return
+        }
         // A forced fallback can be reported before the enabled-source list changes.
         guard isSourceEnabled(previousID) else {
             refreshSources()
             activateFrontmost()
+            return
+        }
+        if case .restore(let request) = change {
+            switchTask = Task { [weak self] in await self?.performSwitch(request) }
             return
         }
         persist(reapply: false) {

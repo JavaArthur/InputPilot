@@ -9,10 +9,20 @@ public struct SwitchRequest: Equatable {
 }
 
 public struct SwitchState {
+    public enum SourceChange: Equatable {
+        case ignore
+        case confirmed
+        case manual
+        case restore(SwitchRequest)
+    }
+
     private var generation = 0
     private var activePID: Int32?
     private var activeBundleID: String?
     private var suppressMemoryUntil: TimeInterval = 0
+    private var lateTarget: String?
+    private var restoreUntil: TimeInterval = 0
+    private var restored = false
     public private(set) var pending: SwitchRequest?
     public init() {}
 
@@ -22,10 +32,18 @@ public struct SwitchState {
         activePID = pid
         activeBundleID = bundleID
         pending = nil
+        lateTarget = nil
+        restored = false
         suppressMemoryUntil = now + 0.35
         guard !configuration.paused, let pid, let bundleID, !bundleID.isEmpty else { return nil }
         let rule = configuration.rules.first { $0.id == bundleID }
         guard let target = configuration.target(for: bundleID, rule: rule, available: available) else { return nil }
+        // Restore notifications have arrived nearly two seconds after activation.
+        // Keep just the target and deadline, without extending the pending task.
+        if available?.contains(target) != false {
+            lateTarget = target
+            restoreUntil = now + 2.5
+        }
         // A slow input method finished restoring a document at 580 ms on Intel.
         // Only fixed rules get the longer check. Keep the learning window unchanged.
         let verificationDelay = rule?.policy == .fixed ? 0.7 : 0.5
@@ -56,10 +74,28 @@ public struct SwitchState {
         return next
     }
 
-    public func isManualChange(from previousID: String?, to sourceID: String, bundleID: String,
-                               frontmostPID: Int32, now: TimeInterval) -> Bool {
-        // A late TIS notification may report a value already observed during automatic switching.
-        previousID != nil && previousID != sourceID && pending == nil && now >= suppressMemoryUntil
-            && bundleID == activeBundleID && frontmostPID == activePID
+    public mutating func sourceChange(from previousID: String?, to sourceID: String, bundleID: String,
+                                      frontmostPID: Int32, now: TimeInterval,
+                                      interactionAge: @autoclosure () -> TimeInterval) -> SourceChange {
+        guard let previousID, previousID != sourceID, pending == nil,
+              bundleID == activeBundleID, frontmostPID == activePID else { return .ignore }
+        // A successful but slow selection can be delivered after the last retry.
+        if sourceID == lateTarget { return .confirmed }
+        guard now >= suppressMemoryUntil else { return .ignore }
+
+        // TIS does not say who selected a source. A recent key or click lets
+        // the user override immediately once normal verification is complete.
+        guard let target = lateTarget, now < restoreUntil, interactionAge() > 0.35 else {
+            lateTarget = nil
+            return .manual
+        }
+        // Correct a silent departure from the observed target once. Reuse the
+        // activation generation and deadline so two switchers cannot loop.
+        guard previousID == target, !restored else { return .ignore }
+        restored = true
+        let correction = SwitchRequest(generation: generation, pid: frontmostPID, sourceID: target,
+                                       verifyAt: now, retriesLeft: 0)
+        pending = correction
+        return .restore(correction)
     }
 }

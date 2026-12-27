@@ -114,14 +114,14 @@ final class RulesTests {
         config.defaultSourceID = "en"
         var state = SwitchState()
         let request = try require(state.activate(pid: 1, bundleID: "a", configuration: config, now: 0))
-        expectFalse(state.isManualChange(from: "zh", to: "en", bundleID: "a", frontmostPID: 1, now: 1))
+        expectEqual(state.sourceChange(from: "zh", to: "en", bundleID: "a", frontmostPID: 1, now: 1, interactionAge: 0.05), .ignore)
         state.finish(request, lastSelection: 1)
-        expectFalse(state.isManualChange(from: "zh", to: "en", bundleID: "a", frontmostPID: 1, now: 1.1))
-        expectFalse(state.isManualChange(from: "en", to: "en", bundleID: "a", frontmostPID: 1, now: 2))
-        expectFalse(state.isManualChange(from: nil, to: "en", bundleID: "a", frontmostPID: 1, now: 2))
-        expectFalse(state.isManualChange(from: "en", to: "zh", bundleID: "b", frontmostPID: 1, now: 2))
-        expectFalse(state.isManualChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 2, now: 2))
-        expect(state.isManualChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 2))
+        expectEqual(state.sourceChange(from: "zh", to: "en", bundleID: "a", frontmostPID: 1, now: 1.1, interactionAge: 0.05), .confirmed)
+        expectEqual(state.sourceChange(from: "en", to: "en", bundleID: "a", frontmostPID: 1, now: 2, interactionAge: 0.05), .ignore)
+        expectEqual(state.sourceChange(from: nil, to: "en", bundleID: "a", frontmostPID: 1, now: 2, interactionAge: 0.05), .ignore)
+        expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "b", frontmostPID: 1, now: 2, interactionAge: 0.05), .ignore)
+        expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 2, now: 2, interactionAge: 0.05), .ignore)
+        expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 2, interactionAge: 0.05), .manual)
     }
 
     func testPauseAndOwnWindowInvalidateWork() throws {
@@ -171,9 +171,9 @@ final class RulesTests {
         expectEqual(second.sourceID, first.sourceID)
         expect(state.isCurrent(second, frontmostPID: 2))
         expectEqual(second.verifyAt, 1.5)
-        expectFalse(state.isManualChange(from: "en", to: "zh", bundleID: "b", frontmostPID: 2, now: 1.42))
+        expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "b", frontmostPID: 2, now: 1.42, interactionAge: 0.05), .ignore)
         state.finish(second, lastSelection: nil)
-        expect(state.isManualChange(from: "en", to: "zh", bundleID: "b", frontmostPID: 2, now: 1.51))
+        expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "b", frontmostPID: 2, now: 1.51, interactionAge: 0.05), .manual)
     }
 
     func testLateCorrectionDoesNotExtendTheVerificationDeadline() throws {
@@ -185,8 +185,8 @@ final class RulesTests {
         let retry = try require(state.retry(request))
         expectEqual(retry.verifyAt, request.verifyAt)
         state.finish(retry, lastSelection: 0.5)
-        expectFalse(state.isManualChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 0.70))
-        expect(state.isManualChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 0.76))
+        expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 0.70, interactionAge: 0.05), .ignore)
+        expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 0.76, interactionAge: 0.05), .manual)
         config.rules = [AppRule(id: "a", name: "A", policy: .fixed, inputSourceID: "en")]
         let fixed = try require(state.activate(pid: 1, bundleID: "a", configuration: config, now: 1))
         expectEqual(fixed.verifyAt, 1.7)
@@ -195,8 +195,59 @@ final class RulesTests {
     func testKeepCurrentStillAllowsLearningAfterActivation() {
         var state = SwitchState()
         expectNil(state.activate(pid: 1, bundleID: "a", configuration: Configuration(), now: 0))
-        expectFalse(state.isManualChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 0.1))
-        expect(state.isManualChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 1))
+        expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 0.1, interactionAge: 0.05), .ignore)
+        expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1, now: 1, interactionAge: 0.05), .manual)
+    }
+
+    func testQuietRestoreCorrectsOnceAndExpires() throws {
+        var config = Configuration()
+        config.defaultSourceID = "en"
+        for time in [0.761, 1.944] {
+            var state = SwitchState()
+            let request = try require(state.activate(pid: 1, bundleID: "a", configuration: config, now: 0))
+            state.finish(request, lastSelection: nil)
+            let action = state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1,
+                                            now: time, interactionAge: .infinity)
+            guard case .restore(let correction) = action else { expect(false); return }
+            expectEqual(correction.sourceID, "en")
+            expect(state.isCurrent(correction, frontmostPID: 1))
+            expectNil(state.retry(correction))
+            state.finish(correction, lastSelection: time)
+            expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1,
+                                           now: time + 0.3, interactionAge: .infinity), .ignore)
+            expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1,
+                                           now: 2.5, interactionAge: .infinity), .manual)
+        }
+    }
+
+    func testLateTargetConfirmedAndManualOverridePreserved() throws {
+        var config = Configuration()
+        config.defaultSourceID = "en"
+        var state = SwitchState()
+        let request = try require(state.activate(pid: 1, bundleID: "a", configuration: config, now: 0))
+        state.finish(request, lastSelection: 0.4)
+        expectEqual(state.sourceChange(from: "zh", to: "en", bundleID: "a", frontmostPID: 1,
+                                       now: 1.944, interactionAge: 0.02), .confirmed)
+        expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1,
+                                       now: 2, interactionAge: 0.05), .manual)
+        expectEqual(state.sourceChange(from: "zh", to: "en", bundleID: "a", frontmostPID: 1,
+                                       now: 2.4, interactionAge: .infinity), .manual)
+    }
+
+    func testSwitchingAppsCancelsLateRestore() throws {
+        var config = Configuration()
+        config.remember("en", for: app)
+        var state = SwitchState()
+        let request = try require(state.activate(pid: 1, bundleID: "a", configuration: config, now: 0))
+        state.finish(request, lastSelection: nil)
+        let action = state.sourceChange(from: "en", to: "zh", bundleID: "a", frontmostPID: 1,
+                                        now: 0.9, interactionAge: 0.9)
+        guard case .restore(let correction) = action else { expect(false); return }
+        expectNil(state.activate(pid: 2, bundleID: "b", configuration: config, now: 1))
+        expectFalse(state.isCurrent(correction, frontmostPID: 1))
+        state.finish(correction, lastSelection: 2)
+        expectEqual(state.sourceChange(from: "en", to: "zh", bundleID: "b", frontmostPID: 2,
+                                       now: 1.4, interactionAge: .infinity), .manual)
     }
 
     func testConfigurationRoundTripAndCorruptionPreserved() throws {
