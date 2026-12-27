@@ -184,6 +184,12 @@ func run() throws {
     try select(chinese, settle: 0.01)
     wait(0.8)
     try check("late source drift corrected", a, current() == english)
+    try focus(d)
+    try focus(a, settle: 0.20)
+    guard current() == english else { throw failure("A lost its preset before document restore") }
+    try select(chinese, settle: 0.01)
+    wait(0.8)
+    try check("document restore after 200 ms corrected", a, current() == english)
     try focus(c)
     try check("C restores previous source", c, current() == chinese)
     try select(english)
