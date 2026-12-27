@@ -67,7 +67,10 @@ struct AppChooser: View {
     @LocalState private var selected = Set<String>()
     @LocalState private var selection: String
 
-    init(model: AppModel) {
+    private let onAdded: () -> Void
+
+    init(model: AppModel, onAdded: @escaping () -> Void) {
+        self.onAdded = onAdded
         self.model = model
         _selection = LocalState(initialValue: model.configuration.rememberUnconfigured ? "@remember" : "@default")
     }
@@ -124,15 +127,13 @@ struct AppChooser: View {
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button(selected.isEmpty ? "添加" : "添加 \(selected.count) 个应用") {
-                    add(apps.compactMap { app in
-                        guard let id = app.bundleIdentifier, selected.contains(id) else { return nil }
-                        return app.bundleURL
-                    })
+                    add()
                 }.keyboardShortcut(.defaultAction).disabled(selected.isEmpty)
             }
         }
         .padding(22).frame(width: 470, height: 510)
         .onAppear(perform: refreshApps)
+        .onChange(of: added) { selected.subtract($0) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refreshApps() }
     }
 
@@ -146,9 +147,16 @@ struct AppChooser: View {
         selected.formIntersection(seen)
     }
 
-    private func add(_ urls: [URL]) {
-        model.addApps(urls: urls, selection: selection)
-        if model.message == nil { dismiss() }
+    private func add(including browsed: [URL] = []) {
+        let checked = apps.compactMap { app -> URL? in
+            guard let id = app.bundleIdentifier, selected.contains(id) else { return nil }
+            return app.bundleURL
+        }
+        model.addApps(urls: checked + browsed, selection: selection)
+        if model.message == nil {
+            onAdded()
+            dismiss()
+        }
     }
 
     private func browse() {
@@ -157,7 +165,8 @@ struct AppChooser: View {
         panel.directoryURL = URL(fileURLWithPath: "/Applications")
         panel.allowsMultipleSelection = true
         panel.canChooseDirectories = false
-        panel.prompt = "添加"
-        if panel.runModal() == .OK { add(panel.urls) }
+        panel.prompt = selected.isEmpty ? "添加" : "一起添加"
+        if !selected.isEmpty { panel.message = "已勾选的 \(selected.count) 个应用也会一起添加。" }
+        if panel.runModal() == .OK { add(including: panel.urls) }
     }
 }

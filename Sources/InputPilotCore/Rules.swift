@@ -35,6 +35,10 @@ public struct Configuration: Codable, Equatable {
         target(for: bundleID, rule: rules.first { $0.id == bundleID }, available: available)
     }
 
+    public func target(for rule: AppRule, available: Set<String>? = nil) -> String? {
+        target(for: rule.id, rule: rule, available: available)
+    }
+
     func target(for bundleID: String, rule: AppRule?, available: Set<String>?) -> String? {
         if rule?.policy == .fixed { return rule?.inputSourceID }
         if remembers(rule), let id = remembered[bundleID], available?.contains(id) != false {

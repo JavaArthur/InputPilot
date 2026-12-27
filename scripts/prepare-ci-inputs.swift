@@ -17,6 +17,7 @@ for id in ["com.apple.keylayout.ABC", "com.apple.inputmethod.SCIM", "com.apple.i
     }
     let result = TISEnableInputSource(source)
     print("Enable \(id): \(result)")
+    guard result == noErr else { exit(1) }
 }
 RunLoop.current.run(until: Date().addingTimeInterval(1))
 print("Desktop focus:", NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "(none)")

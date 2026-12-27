@@ -59,10 +59,15 @@ struct AdapterChecks {
             workspace.post(name: NSWorkspace.didActivateApplicationNotification, object: nil)
             settle(wait)
         }
-        func select(_ id: String, wait: Double = 0.5) throws {
-            guard catalog.select(id) == noErr else { throw CheckFailure("TIS selection failed") }
+        func select(_ id: String, wait: Double = 0.5, line: Int = #line) throws {
+            let start = ProcessInfo.processInfo.systemUptime
+            guard catalog.select(id) == noErr else { throw CheckFailure("TIS selection failed at line \(line)") }
             settle(wait)
-            guard InputSources.currentID() == id else { throw CheckFailure("TIS selection did not take effect") }
+            let current = InputSources.currentID()
+            guard current == id else {
+                let elapsed = Int((ProcessInfo.processInfo.systemUptime - start) * 1000)
+                throw CheckFailure("Line \(line): expected \(id), got \(current ?? "unknown") after \(elapsed) ms")
+            }
         }
 
         var model = AppModel(configurationURL: file, frontmost: { active })
@@ -78,8 +83,9 @@ struct AdapterChecks {
         model.setSelection(original, for: a, adding: AppRule(id: a, name: "A"))
         model.setSelection("@remember", for: b, adding: AppRule(id: b, name: "B"))
         try check("quick rules", try ConfigurationFile.load(file).rules.count == 2)
-        focus(apps[0], wait: 0.05)
-        try select(other, wait: 0.025)
+        // Confirm drift between the first check and the final verification, away from either timer.
+        focus(apps[0], wait: 0.15)
+        try select(other, wait: 0.04)
         settle()
         try check("matching source then late drift", InputSources.currentID() == original)
         try select(other)
@@ -92,6 +98,10 @@ struct AdapterChecks {
         try select(other)
         focus(apps[1])
         try check("global fallback never learned", InputSources.currentID() == original && model.configuration.remembered[b] == nil)
+        focus(apps[1], wait: 0.15)
+        try select(other, wait: 0.04)
+        settle()
+        try check("late drift corrected without learning", InputSources.currentID() == original && model.configuration.remembered[b] == nil)
         try select(other)
         try check("TIS notification persisted", try ConfigurationFile.load(file).remembered[b] == other)
         focus(apps[0])
@@ -141,6 +151,16 @@ struct AdapterChecks {
         try ConfigurationFile.save(Configuration(), to: file)
         model.reloadConfiguration()
         try check("reload after repair", model.configurationError == nil && !model.configuration.paused)
+        guard let firstURL = apps[0].bundleURL, let secondURL = apps[1].bundleURL,
+              let thirdURL = apps[2].bundleURL else { throw CheckFailure("Missing application URLs") }
+        model.addApps(urls: [firstURL, secondURL, firstURL], selection: original)
+        let batch = try ConfigurationFile.load(file)
+        try check("batch applies one preset per app", Set(batch.rules.map(\.id)) == [a, b]
+                  && batch.rules.count == 2 && batch.rules.allSatisfy { $0.policy == .fixed && $0.inputSourceID == original })
+        model.addApps(urls: [firstURL], selection: other)
+        try check("batch preserves existing rules", try model.message != nil && ConfigurationFile.load(file) == batch)
+        model.addApps(urls: [thirdURL, directory], selection: other)
+        try check("invalid batch saves no partial changes", try model.configuration == batch && ConfigurationFile.load(file) == batch)
         try fm.removeItem(at: file)
         try fm.createDirectory(at: file, withIntermediateDirectories: false)
         model.setPaused(true)

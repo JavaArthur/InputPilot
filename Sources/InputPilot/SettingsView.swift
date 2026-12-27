@@ -87,9 +87,11 @@ struct SettingsView: View {
         .background(Color(nsColor: .textBackgroundColor))
         .ignoresSafeArea(.container, edges: .top)
         .onAppear(perform: model.refreshLoginStatus)
-        .sheet(isPresented: $showingApps) { AppChooser(model: model) }
-        .onChange(of: rules.count) { _ in
-            if showingApps { section = .all; search = "" }
+        .sheet(isPresented: $showingApps) {
+            AppChooser(model: model) {
+                section = .all
+                search = ""
+            }
         }
         .alert("移除“\(removal?.name ?? "")”的规则？", isPresented: Binding(
             get: { removal != nil }, set: { if !$0 { removal = nil } }
@@ -211,7 +213,7 @@ struct SettingsView: View {
     private func ruleRow(_ rule: AppRule) -> some View {
         let memory = config.remembered[rule.id]
         let group = Section.group(rule, in: config)
-        let target = config.target(for: rule.id, available: model.availableIDs)
+        let target = config.target(for: rule, available: model.availableIDs)
         let missing = group == .remember && unavailable(memory) || unavailable(target)
         let source = target.map { model.sourceName($0) } ?? "保持当前"
         let subtitle = rule.policy == .automatic ? (group == .remember ? "自动记忆" : "跟随通用设置") : group.rawValue
