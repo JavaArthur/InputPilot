@@ -3,7 +3,7 @@ import SwiftUI
 import InputPilotCore
 
 @MainActor
-final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate, NSWindowDelegate {
     private var model: AppModel!
     private var item: NSStatusItem!
     private var window: NSWindow?
@@ -12,17 +12,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let ownID = Bundle.main.bundleIdentifier ?? "cn.aichanning.InputPilot"
         if let existing = NSRunningApplication.runningApplications(withBundleIdentifier: ownID)
             .first(where: { $0.processIdentifier != ProcessInfo.processInfo.processIdentifier }) {
-            existing.activate(options: [.activateIgnoringOtherApps])
+            if !CommandLine.arguments.contains("--config") {
+                NSWorkspace.shared.open(existing.bundleURL ?? Bundle.main.bundleURL)
+            }
             NSApp.terminate(nil)
             return
         }
         NSApp.setActivationPolicy(.accessory)
         var configURL: URL?
-        if let index = CommandLine.arguments.firstIndex(of: "--config"), index + 1 < CommandLine.arguments.count {
+        if let index = CommandLine.arguments.firstIndex(of: "--config") {
+            guard index + 1 < CommandLine.arguments.count, CommandLine.arguments[index + 1].hasPrefix("/") else {
+                FileHandle.standardError.write(Data("Expected --config /absolute/path.json\n".utf8))
+                exit(2)
+            }
             configURL = URL(fileURLWithPath: CommandLine.arguments[index + 1])
         }
         model = AppModel(configurationURL: configURL)
         item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+        item.button?.font = .monospacedSystemFont(ofSize: 12, weight: .medium)
         item.menu = NSMenu()
         item.menu?.delegate = self
         model.onStatusChange = { [weak self] in self?.updateStatus() }
@@ -31,7 +38,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         installMainMenu()
         if (configURL == nil && !UserDefaults.standard.bool(forKey: "hasOpenedSettings")) || CommandLine.arguments.contains("--settings") {
             showSettings()
-            UserDefaults.standard.set(true, forKey: "hasOpenedSettings")
+            if configURL == nil { UserDefaults.standard.set(true, forKey: "hasOpenedSettings") }
         }
     }
 
@@ -44,7 +51,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func updateStatus() {
         item.button?.title = model.menuTitle
-        item.button?.font = .monospacedSystemFont(ofSize: 12, weight: .medium)
         item.button?.toolTip = "应用输入法 · \(model.currentSourceName)\(model.configuration.paused ? " · 已暂停" : "")"
         item.button?.setAccessibilityLabel("应用输入法：\(model.currentSourceName)")
     }
@@ -55,25 +61,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         current.isEnabled = false
         menu.addItem(current)
         menu.addItem(.separator())
-        if let app = NSWorkspace.shared.frontmostApplication, let id = app.bundleIdentifier,
-           id != Bundle.main.bundleIdentifier, let url = app.bundleURL, app.activationPolicy == .regular {
-            let submenuItem = NSMenuItem(title: "为 \(app.localizedName ?? id) 预设", action: nil, keyEquivalent: "")
-            let submenu = NSMenu()
-            for source in model.sources {
-                let choice = NSMenuItem(title: source.name, action: #selector(quickRule(_:)), keyEquivalent: "")
-                choice.target = self
-                choice.representedObject = ["path": url.path, "id": id, "source": source.id]
-                if model.configuration.rules.contains(where: { $0.id == id && $0.policy == .fixed && $0.inputSourceID == source.id }) {
-                    choice.state = .on
-                }
-                submenu.addItem(choice)
-            }
-            submenuItem.submenu = submenu
-            menu.addItem(submenuItem)
+        if let error = model.configurationError ?? model.message ?? model.switchError {
+            let warning = NSMenuItem(title: error, action: nil, keyEquivalent: "")
+            warning.toolTip = error
+            menu.addItem(warning)
         }
-        let pause = NSMenuItem(title: model.configuration.paused ? "恢复自动切换" : "暂停自动切换", action: #selector(togglePause), keyEquivalent: "")
-        pause.target = self
-        menu.addItem(pause)
+        if model.configurationError == nil {
+            if let app = NSWorkspace.shared.frontmostApplication, let id = app.bundleIdentifier,
+               id != Bundle.main.bundleIdentifier, app.activationPolicy == .regular {
+                let rule = AppRule(id: id, name: app.localizedName ?? id, path: app.bundleURL?.path)
+                menu.addItem(ruleMenu(for: rule))
+            }
+            let pause = NSMenuItem(title: model.configuration.paused ? "恢复自动切换" : "暂停自动切换",
+                                   action: #selector(togglePause), keyEquivalent: "")
+            pause.target = self
+            menu.addItem(pause)
+        }
         let settings = NSMenuItem(title: "应用规则与设置…", action: #selector(showSettings), keyEquivalent: ",")
         settings.target = self
         menu.addItem(settings)
@@ -82,29 +85,58 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(quit)
     }
 
+    private struct QuickRule {
+        let app: AppRule
+        let selection: String
+    }
+
+    private func ruleMenu(for app: AppRule) -> NSMenuItem {
+        let item = NSMenuItem(title: "为 \(app.name) 预设", action: nil, keyEquivalent: "")
+        let submenu = NSMenu()
+        let selected = model.configuration.rules.first { $0.id == app.id }?.selection ?? "@automatic"
+        func add(_ name: String, _ selection: String) {
+            let choice = NSMenuItem(title: name, action: #selector(quickRule(_:)), keyEquivalent: "")
+            choice.target = self
+            choice.representedObject = QuickRule(app: app, selection: selection)
+            if selected == selection { choice.state = .on }
+            submenu.addItem(choice)
+        }
+        for option in AppRule.policyOptions { add(option.name, option.key) }
+        submenu.addItem(.separator())
+        for source in model.sources { add(source.name, source.id) }
+        item.submenu = submenu
+        return item
+    }
+
     @objc private func quickRule(_ sender: NSMenuItem) {
-        guard let values = sender.representedObject as? [String: String],
-              let path = values["path"], let id = values["id"], let source = values["source"] else { return }
-        model.addApp(url: URL(fileURLWithPath: path))
-        model.setSelection(source, for: id)
+        guard let choice = sender.representedObject as? QuickRule else { return }
+        model.setSelection(choice.selection, for: choice.app.id, adding: choice.app)
     }
 
     @objc private func togglePause() { model.setPaused(!model.configuration.paused) }
 
     @objc func showSettings() {
         if window == nil {
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 730, height: 600),
+            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 760, height: 610),
                                   styleMask: [.titled, .closable, .miniaturizable, .resizable],
                                   backing: .buffered, defer: false)
             window.title = "应用输入法"
             window.contentView = NSHostingView(rootView: SettingsView(model: model))
-            window.minSize = NSSize(width: 650, height: 550)
+            window.contentMinSize = NSSize(width: 650, height: 520)
+            window.delegate = self
             window.isReleasedWhenClosed = false
             window.center()
+            if !CommandLine.arguments.contains("--config") { window.setFrameAutosaveName("InputPilotSettings") }
             self.window = window
         }
-        NSApp.activate(ignoringOtherApps: true)
+        if #available(macOS 14, *) { NSApp.activate() }
+        else { NSApp.activate(ignoringOtherApps: true) }
         window?.makeKeyAndOrderFront(nil)
+    }
+
+    func windowWillClose(_ notification: Notification) {
+        window?.contentView = nil
+        window = nil
     }
 
     private func installMainMenu() {
@@ -112,6 +144,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let appItem = NSMenuItem()
         appItem.submenu = NSMenu()
         appItem.submenu?.addItem(withTitle: "退出应用输入法", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appItem.submenu?.addItem(withTitle: "关闭窗口", action: #selector(NSWindow.performClose(_:)), keyEquivalent: "w")
         menu.addItem(appItem)
         let editItem = NSMenuItem()
         editItem.submenu = NSMenu(title: "编辑")
@@ -125,7 +158,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 }
 
 if CommandLine.arguments.contains("--list-inputs") {
-    let value: [String: Any] = ["current": InputSources.currentID() ?? "", "sources": InputSources.available().map {
+    let value: [String: Any] = ["current": InputSources.currentID() ?? "", "sources": InputSources().available.map {
         ["id": $0.id, "name": $0.name, "language": $0.language]
     }]
     let data = try JSONSerialization.data(withJSONObject: value, options: [.prettyPrinted, .sortedKeys])

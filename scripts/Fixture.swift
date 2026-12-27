@@ -9,5 +9,4 @@ let field = NSTextField(frame: NSRect(x: 30, y: 60, width: 360, height: 28))
 field.placeholderString = "InputPilot integration fixture"
 window.contentView?.addSubview(field)
 window.makeKeyAndOrderFront(nil)
-app.activate(ignoringOtherApps: true)
 app.run()

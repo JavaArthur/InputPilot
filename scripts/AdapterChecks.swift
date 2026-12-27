@@ -1,0 +1,150 @@
+import AppKit
+import Carbon
+import InputPilotCore
+
+struct CheckFailure: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
+@main @MainActor
+struct AdapterChecks {
+    static var count = 0
+    static func check(_ label: String, _ test: @autoclosure () throws -> Bool) throws {
+        guard try test() else { throw CheckFailure(label) }
+        count += 1
+        print("PASS \(label)")
+    }
+
+    static func settle(_ seconds: Double = 0.65) {
+        RunLoop.current.run(until: Date().addingTimeInterval(seconds))
+    }
+
+    static func main() {
+        do {
+            try run()
+            print("\(count) adapter checks passed")
+        } catch {
+            print("FAIL \(error.localizedDescription)")
+            exit(1)
+        }
+    }
+
+    static func run() throws {
+        guard NSRunningApplication.runningApplications(withBundleIdentifier: "cn.aichanning.InputPilot").isEmpty else {
+            throw CheckFailure("Quit InputPilot before testing")
+        }
+        let catalog = InputSources()
+        guard let original = InputSources.currentID(), catalog.ids.contains(original),
+              let other = catalog.available.first(where: { $0.id != original })?.id else {
+            throw CheckFailure("Need two enabled input sources")
+        }
+        let fm = FileManager.default
+        let directory = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: directory, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: directory) }
+        let file = directory.appendingPathComponent("config.json")
+        // Only borrow app identities. Activation events stay in this process.
+        var ids = Set<String>()
+        let apps = NSWorkspace.shared.runningApplications.filter {
+            guard $0.activationPolicy == .regular, let id = $0.bundleIdentifier else { return false }
+            return ids.insert(id).inserted
+        }
+        guard apps.count >= 3, let a = apps[0].bundleIdentifier, let b = apps[1].bundleIdentifier,
+              let c = apps[2].bundleIdentifier else { throw CheckFailure("Need three regular app identities") }
+        let workspace = NSWorkspace.shared.notificationCenter
+        var active: NSRunningApplication?
+        func focus(_ app: NSRunningApplication, wait: Double = 0.65) {
+            active = app
+            workspace.post(name: NSWorkspace.didActivateApplicationNotification, object: nil)
+            settle(wait)
+        }
+        func select(_ id: String, wait: Double = 0.5) throws {
+            guard catalog.select(id) == noErr else { throw CheckFailure("TIS selection failed") }
+            settle(wait)
+            guard InputSources.currentID() == id else { throw CheckFailure("TIS selection did not take effect") }
+        }
+
+        var model = AppModel(configurationURL: file, frontmost: { active })
+        defer {
+            model.stop()
+            if InputSources.currentID() != original {
+                _ = catalog.select(original)
+                settle()
+            }
+        }
+        model.start()
+        model.setDefault(original)
+        model.setSelection(original, for: a, adding: AppRule(id: a, name: "A"))
+        model.setSelection("@remember", for: b, adding: AppRule(id: b, name: "B"))
+        try check("quick rules", try ConfigurationFile.load(file).rules.count == 2)
+        focus(apps[0], wait: 0.05)
+        try select(other, wait: 0.025)
+        settle()
+        try check("matching source then late drift", InputSources.currentID() == original)
+        try select(other)
+        try check("fixed rule ignores temporary changes", model.configuration.remembered[a] == nil)
+        let fileID = try fm.attributesOfItem(atPath: file.path)[.systemFileNumber] as? NSNumber
+        model.setSelection(original, for: a)
+        settle()
+        try check("repeat preset reapplied", InputSources.currentID() == original)
+        try check("unchanged preset avoids rewrite", try fm.attributesOfItem(atPath: file.path)[.systemFileNumber] as? NSNumber == fileID)
+        try select(other)
+        focus(apps[1])
+        try check("global fallback never learned", InputSources.currentID() == original && model.configuration.remembered[b] == nil)
+        try select(other)
+        try check("TIS notification persisted", try ConfigurationFile.load(file).remembered[b] == other)
+        focus(apps[0])
+        try check("fixed source restored", InputSources.currentID() == original)
+        focus(apps[1])
+        try check("explicit memory restored", InputSources.currentID() == other)
+        for _ in 0..<4 {
+            focus(apps[0], wait: 0.02)
+            focus(apps[1], wait: 0.02)
+        }
+        settle()
+        try check("rapid activation discards stale request", InputSources.currentID() == other)
+        focus(apps[2])
+        try select(other)
+        try check("implicit memory learned", model.configuration.remembered[c] == other)
+        model.setRememberUnconfigured(false)
+        settle()
+        try check("implicit memory disabled", InputSources.currentID() == original)
+        focus(apps[1])
+        try check("explicit memory still enabled", InputSources.currentID() == other)
+        model.setPaused(true)
+        try select(original)
+        try check("paused memory untouched", model.configuration.remembered[b] == other)
+        model.setPaused(false)
+        settle()
+        try check("resume", InputSources.currentID() == other)
+        focus(apps[0], wait: 0.04)
+        workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
+        settle()
+        try check("sleep cancels request", InputSources.currentID() == other)
+        workspace.post(name: NSWorkspace.didWakeNotification, object: nil)
+        settle()
+        try check("wake reapplies target", InputSources.currentID() == original)
+        model.stop()
+        model = AppModel(configurationURL: file, frontmost: { active })
+        model.start()
+        focus(apps[1])
+        try check("restart restores memory", InputSources.currentID() == other)
+        model.forget(b)
+        settle()
+        try check("clear memory only", InputSources.currentID() == original && model.configuration.remembered[b] == nil && model.rules.count == 3)
+        let corrupt = Data("invalid".utf8)
+        try corrupt.write(to: file)
+        model.reloadConfiguration()
+        model.setPaused(false)
+        try check("read-only mode preserves damaged file", try Data(contentsOf: file) == corrupt && model.configuration.paused && model.configurationError != nil)
+        try ConfigurationFile.save(Configuration(), to: file)
+        model.reloadConfiguration()
+        try check("reload after repair", model.configurationError == nil && !model.configuration.paused)
+        try fm.removeItem(at: file)
+        try fm.createDirectory(at: file, withIntermediateDirectories: false)
+        model.setPaused(true)
+        try check("save failure keeps last good settings", model.message != nil && !model.configuration.paused)
+        try check("initial input restored", InputSources.currentID() == original)
+    }
+}
