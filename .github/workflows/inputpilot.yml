@@ -1,0 +1,35 @@
+name: InputPilot on macOS
+on:
+  push:
+    branches: [codex/inputpilot-window-checks]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native:
+    runs-on: macos-15
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Check rules and build the app
+        run: |
+          swift run InputPilotCoreChecks
+          scripts/build-app.sh
+          codesign --verify --deep --strict dist/InputPilot.app
+      - name: Prepare the disposable desktop
+        run: |
+          open -a Finder
+          swift scripts/prepare-ci-inputs.swift
+          dist/InputPilot.app/Contents/MacOS/InputPilot --list-inputs
+      - name: Exercise four native windows and real keyboard sources
+        run: |
+          mkdir -p verification
+          swiftc scripts/Fixture.swift -o verification/Fixture
+          swiftc scripts/smoke.swift -o verification/smoke
+          verification/smoke "$PWD"
