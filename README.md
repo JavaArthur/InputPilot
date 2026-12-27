@@ -36,8 +36,11 @@ InputPilot 是 macOS 13+ 的原生菜单栏工具。比如，切到终端用 ABC
 ```sh
 swift run InputPilotCoreChecks
 scripts/build-app.sh
+scripts/check-settings.sh
 dist/InputPilot.app/Contents/MacOS/InputPilot --list-inputs
 ```
+
+设置页检查在后台使用临时应用包，对比 AppKit 返回过期图标和当前图标时的侧栏，验证两次渲染一致。检查不打开窗口，也不切换输入法。
 
 构建脚本生成本机架构的 `dist/InputPilot.app`，完成 ad-hoc 签名和校验。启动时加 `--settings` 可直接打开设置。测试时可用 `--config /absolute/path.json` 指定独立配置。
 

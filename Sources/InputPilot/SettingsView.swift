@@ -30,6 +30,15 @@ private enum Section: String, CaseIterable {
 }
 
 struct SettingsView: View {
+    // After an in-place upgrade AppKit can still return the previous application icon.
+    @MainActor private static let sidebarIcon: NSImage = {
+        let bundle = Bundle.main
+        guard let name = bundle.object(forInfoDictionaryKey: "CFBundleIconFile") as? String,
+              let url = bundle.url(forResource: (name as NSString).deletingPathExtension, withExtension: "icns"),
+              let icon = NSImage(contentsOf: url) else { return NSApp.applicationIconImage }
+        return icon
+    }()
+
     @ObservedObject var model: AppModel
     @LocalState private var section = Section.all
     @LocalState private var search = ""
@@ -106,7 +115,7 @@ struct SettingsView: View {
     private func sidebar(total: Int, groups: [Section: [AppRule]]) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
-                Image(nsImage: NSApp.applicationIconImage)
+                Image(nsImage: Self.sidebarIcon)
                     .resizable().frame(width: 44, height: 44).accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text("InputPilot").font(.system(size: 17, weight: .semibold))

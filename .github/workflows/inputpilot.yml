@@ -26,6 +26,8 @@ jobs:
           swift run InputPilotCoreChecks
           scripts/build-app.sh
           codesign --verify --deep --strict dist/InputPilot.app
+      - name: Verify the settings icon after an in-place upgrade
+        run: scripts/check-settings.sh
       - name: Prepare the disposable desktop
         run: |
           open -a Finder

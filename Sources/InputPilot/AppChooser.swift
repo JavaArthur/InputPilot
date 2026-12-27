@@ -6,14 +6,16 @@ import InputPilotCore
 struct AppSearch: View {
     @Binding var text: String
     @FocusState private var focused: Bool
+    @Environment(\.controlActiveState) private var activeState
 
     var body: some View {
+        let highlighted = focused && activeState != .inactive
         HStack(spacing: 6) {
             Button { focused = true } label: { Image(systemName: "magnifyingglass") }
                 .keyboardShortcut("f").accessibilityLabel("搜索应用")
             TextField("搜索应用名称或 Bundle ID", text: $text)
                 .textFieldStyle(.plain).focused($focused)
-            if text.isEmpty && !focused {
+            if text.isEmpty && !highlighted {
                 Text("⌘F").font(.caption).foregroundStyle(.secondary)
             } else if !text.isEmpty {
                 Button { text = "" } label: { Image(systemName: "xmark.circle.fill") }
@@ -23,7 +25,7 @@ struct AppSearch: View {
         .buttonStyle(.plain).padding(.horizontal, 8).frame(height: 32)
         .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 7))
         .overlay(RoundedRectangle(cornerRadius: 7).strokeBorder(
-            focused ? Color.accentColor : Color(nsColor: .separatorColor), lineWidth: focused ? 1.5 : 0.5))
+            highlighted ? Color.accentColor : Color(nsColor: .separatorColor), lineWidth: highlighted ? 1.5 : 0.5))
     }
 }
 
@@ -38,10 +40,14 @@ struct AppIcon: View {
             else { Image(systemName: "app").resizable().foregroundStyle(.secondary) }
         }
         .accessibilityHidden(true)
-        .task {
-            guard image == nil else { return }
-            if let path = path ?? NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID)?.path {
-                image = NSWorkspace.shared.icon(forFile: path)
+        .task(id: path) {
+            let workspace = NSWorkspace.shared
+            if let path, FileManager.default.fileExists(atPath: path) {
+                image = workspace.icon(forFile: path)
+            } else {
+                // The app may have moved since its rule was saved.
+                image = workspace.urlForApplication(withBundleIdentifier: bundleID)
+                    .map { workspace.icon(forFile: $0.path) }
             }
         }
     }
