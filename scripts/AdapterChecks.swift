@@ -54,9 +54,12 @@ struct AdapterChecks {
               let c = apps[2].bundleIdentifier else { throw CheckFailure("Need three regular app identities") }
         let workspace = NSWorkspace.shared.notificationCenter
         var active: NSRunningApplication?
-        func focus(_ app: NSRunningApplication, wait: Double = 0.65) {
+        func activate(_ app: NSRunningApplication) {
             active = app
             workspace.post(name: NSWorkspace.didActivateApplicationNotification, object: nil)
+        }
+        func focus(_ app: NSRunningApplication, wait: Double = 0.65) {
+            activate(app)
             settle(wait)
         }
         func select(_ id: String, line: Int = #line) throws {
@@ -139,9 +142,11 @@ struct AdapterChecks {
         model.setPaused(false)
         settle()
         try check("resume", InputSources.currentID() == other)
-        focus(apps[0], wait: 0.04)
+        // Post both events on the same main-actor turn. A timed run-loop spin
+        // can overshoot the first selection and cancel an already completed switch.
+        activate(apps[0])
         workspace.post(name: NSWorkspace.willSleepNotification, object: nil)
-        settle()
+        settle(0.9)
         try check("sleep cancels request", InputSources.currentID() == other)
         focus(apps[0])
         try check("activation while sleeping stays suspended", InputSources.currentID() == other)
@@ -152,7 +157,14 @@ struct AdapterChecks {
         workspace.post(name: NSWorkspace.sessionDidBecomeActiveNotification, object: nil)
         settle()
         try check("wake reapplies target", InputSources.currentID() == original)
+        // Also cancel after the initial read, while a fixed rule can still
+        // correct drift. The inactive session must leave the new input alone.
+        focus(apps[0], wait: 0.15)
         workspace.post(name: NSWorkspace.sessionDidResignActiveNotification, object: nil)
+        try select(other)
+        settle(0.4)
+        try check("session exit cancels delayed verification", InputSources.currentID() == other)
+        try select(original)
         focus(apps[1])
         try check("inactive session ignores activation", InputSources.currentID() == original)
         try select(other)
