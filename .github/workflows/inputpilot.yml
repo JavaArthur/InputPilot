@@ -1,7 +1,7 @@
 name: InputPilot on macOS
 on:
   push:
-    branches: [codex/inputpilot-window-checks]
+    branches: [main]
   pull_request:
     branches: [main]
   workflow_dispatch:
