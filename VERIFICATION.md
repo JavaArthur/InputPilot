@@ -13,12 +13,14 @@
 
 [修复前的对照](https://github.com/JavaArthur/InputPilot/actions/runs/52042618401) 使用 1.1.0 的应用代码。窗口 A 在激活时已经是 ABC，确认焦点后延迟 60 或 200 毫秒切到拼音，模拟文稿恢复旧输入法。macOS 26 上两次都未纠正，macOS 15 上漏掉较晚的一次。
 
-[修复后的第一次四窗口复测](https://github.com/JavaArthur/InputPilot/actions/runs/52043565807) 中，macOS 15 Intel 和 macOS 26 Apple Silicon 各 21 项通过。启动输入法偶尔会阻塞调用进程，测试因此还让窗口 A 独立观察中间的拼音状态。只有观察到中间状态且最终恢复 ABC 才算通过。测试由程序调用 TIS 触发，未模拟物理按键或系统真实文稿偏好。
+[修复后的第一次四窗口复测](https://github.com/JavaArthur/InputPilot/actions/runs/52043565807) 中，macOS 15 Intel 和 macOS 26 Apple Silicon 各 21 项通过。启动输入法偶尔会阻塞调用进程，测试因此还让窗口 A 和 D 独立观察中间的拼音状态。只有观察到中间状态且最终恢复 ABC 才算通过。测试由程序调用 TIS 触发，未模拟物理按键或系统真实文稿偏好。
+
+[重复测试](https://github.com/JavaArthur/InputPilot/actions/runs/52044381200)还发现了未配置的 D 在默认输入法复查后发生回切并产生错误记忆的情况。当前所有存在目标的规则都在激活后约 500 毫秒复查，并从 TIS 调用返回时计算学习保护期。测试新增 D 的延迟纠正和记忆文件断言，共 23 项。
 
 ## 核心与适配检查
 
 - `swift run InputPilotCoreChecks` 检查 17 项，包括规则优先级、可用输入源、激活失效、延迟纠正、学习保护、重试上限和配置迁移。
-- `scripts/check-adapters.sh` 使用生产 AppModel 和系统输入源，注入应用身份与激活通知。覆盖重复预设不重写、延迟回切不学习、暂停与恢复、睡眠和唤醒通知、重建模型、配置损坏、保存失败和批量添加。详细结果见同一工作流的适配检查步骤。
+- `scripts/check-adapters.sh` 执行 27 项检查，使用生产 AppModel 和系统输入源，注入应用身份与激活通知。覆盖重复预设不重写、延迟回切不学习、暂停与恢复、睡眠和唤醒通知、重建模型、配置损坏、保存失败和批量添加。详细结果见同一工作流的适配检查步骤。
 
 ## 本机构建与界面
 

@@ -22,16 +22,13 @@ public struct SwitchState {
         activePID = pid
         activeBundleID = bundleID
         pending = nil
-        // macOS can restore a document's input source shortly after the app comes forward.
         suppressMemoryUntil = now + 0.35
-        guard !configuration.paused, let pid, let bundleID else { return nil }
-        let rule = configuration.rules.first { $0.id == bundleID }
-        guard let target = configuration.target(for: bundleID, rule: rule, available: available) else { return nil }
-        // A restored input method can still be starting 300 ms after activation.
-        // Give fixed rules one extra readback interval without slowing manual learning.
-        let fixed = rule?.policy == .fixed
+        guard !configuration.paused, let pid, let bundleID,
+              let target = configuration.target(for: bundleID, available: available) else { return nil }
+        // Delayed document restores also affect remembered and default targets. Keep
+        // learning suspended until the last read so a restore never becomes a preset.
         let request = SwitchRequest(generation: generation, pid: pid, sourceID: target,
-                                    verifyAt: fixed ? now + 0.45 : suppressMemoryUntil, retriesLeft: 3)
+                                    verifyAt: now + 0.5, retriesLeft: 3)
         pending = request
         return request
     }

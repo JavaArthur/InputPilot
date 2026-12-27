@@ -163,8 +163,10 @@ struct AdapterChecks {
         try check("invalid batch saves no partial changes", try model.configuration == batch && ConfigurationFile.load(file) == batch)
         try fm.removeItem(at: file)
         try fm.createDirectory(at: file, withIntermediateDirectories: false)
+        let previousMessage = model.message
         model.setPaused(true)
-        try check("save failure keeps last good settings", model.message != nil && !model.configuration.paused)
+        try check("save failure keeps last good settings",
+                  model.message != nil && model.message != previousMessage && !model.configuration.paused)
         try check("initial input restored", InputSources.currentID() == original)
     }
 }

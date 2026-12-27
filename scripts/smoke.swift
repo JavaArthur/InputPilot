@@ -172,7 +172,7 @@ func run() throws {
                      "CFBundleName": "InputPilot Test \(name)", "CFBundlePackageType": "APPL"]
         try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
             .write(to: bundle.appendingPathComponent("Contents/Info.plist"))
-        let arguments = name == "A" ? ["--observe-source", chinese, marker.path] : []
+        let arguments = name == "A" || name == "D" ? ["--observe-source", chinese, marker.path] : []
         running.append(try open(bundle, id: prefix + name, arguments: arguments))
     }
     let (a, b, c, d) = (running[0], running[1], running[2], running[3])
@@ -188,10 +188,10 @@ func run() throws {
     try check("automatic switch did not write memory", d, try remembered("D") == nil)
 
     // Both D and A start on ABC. Simulate a document restoring a different input after activation.
-    func checkDocumentRestore(after delay: Double, name: String) throws {
+    func checkDocumentRestore(in app: NSRunningApplication, after delay: Double, name: String) throws {
         let start = ProcessInfo.processInfo.systemUptime
-        try focus(a, settle: delay)
-        guard current() == english else { throw failure("A did not initially match its preset") }
+        try focus(app, settle: delay)
+        guard current() == english else { throw failure("Expected ABC before document restore") }
         if fm.fileExists(atPath: marker.path) { try fm.removeItem(at: marker) }
         let requested = ProcessInfo.processInfo.systemUptime
         try requestSource(chinese)
@@ -201,11 +201,12 @@ func run() throws {
         let seenInWindow = fm.fileExists(atPath: marker.path) && (try? Data(contentsOf: marker)) == Data(chinese.utf8)
         print("Source drift at \(Int((requested - start) * 1000)) ms, TIS call \(Int(elapsed * 1000)) ms, observed by caller=\(seenInCaller), window=\(seenInWindow)")
         guard seenInCaller || seenInWindow else { throw failure("Did not observe the intermediate Chinese source") }
-        try check(name, a, current() == english)
+        try check(name, app, current() == english)
     }
-    try checkDocumentRestore(after: 0.06, name: "late source drift corrected")
-    try focus(d)
-    try checkDocumentRestore(after: 0.20, name: "document restore after 200 ms corrected")
+    try checkDocumentRestore(in: a, after: 0.06, name: "late source drift corrected")
+    try checkDocumentRestore(in: d, after: 0.20, name: "default restored after document drift")
+    try check("document drift did not create memory", d, try remembered("D") == nil)
+    try checkDocumentRestore(in: a, after: 0.20, name: "document restore after 200 ms corrected")
     try select(chinese)
     try check("manual override after stabilization preserved", a, current() == chinese)
     try focus(c)

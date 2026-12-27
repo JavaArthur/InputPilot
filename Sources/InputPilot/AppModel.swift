@@ -170,8 +170,9 @@ final class AppModel: NSObject, ObservableObject {
                 }
                 request = retry
             }
-            lastSelection = now
             lastStatus = catalog.select(request.sourceID)
+            // A cold input method can block TIS. Measure the quiet period from its return.
+            lastSelection = now
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
         }
     }
